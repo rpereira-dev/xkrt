@@ -165,7 +165,8 @@ command_prog_run_host_body(command_t * command)
  * implementations are measured against each other (tuning::CHOICE_VARIANT,  *
  * pooled per (JIT function, task routine)), each launch running one of them *
  * timed with a steady clock. The same clock gives the command's duration    *
- * when its graph wants one (COMMAND_FLAG_MEASURE). See driver/tuning.hpp.   *
+ * when it runs while a graph is recorded (COMMAND_FLAG_MEASURE, see         *
+ * driver/tuning.hpp).                                                       *
  *****************************************************************************/
 
 /* the JIT configuration a command starts with: launching the AOT candidate

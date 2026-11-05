@@ -1377,8 +1377,11 @@ struct  runtime_t
      *  It means that all tasks and their emitted commands will be recorded to their `task_rec_info_t` struct for later replay.
      *  If "only-record" is true, then the task executes but emitted commands are not.
      *  Else, the task executes so its emitted commands.
+     *  If `measure_commands` (with `execute_commands`), the executed commands
+     *  are also timed, and each recorded command keeps its duration
+     *  (cgir::command_t::duration), for the cgir `critical-path` pass.
      */
-    void task_dependency_graph_record_start(task_dependency_graph_t * tdg, bool execute_commands);
+    void task_dependency_graph_record_start(task_dependency_graph_t * tdg, bool execute_commands, bool measure_commands = false);
 
     /** Replay a task dependency graph */
     void task_dependency_graph_replay(task_dependency_graph_t * tdg);

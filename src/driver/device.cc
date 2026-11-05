@@ -39,6 +39,8 @@
 # include <xkrt/driver/device.hpp>
 # include <xkrt/thread/team.h>
 
+# include "tuning.hpp"
+
 XKRT_NAMESPACE_USE;
 
 //////////////////////
@@ -234,6 +236,11 @@ device_t::offloader_queue_command_commit(
                     queue->pool.free(command);
                 return ;
             }
+
+            // if timing the recorded commands (cgir `critical-path` pass):
+            // the executed command is timed, its duration goes to the record
+            if (task->parent->flags & TASK_FLAG_GRAPH_MEASURE_COMMAND)
+                tuning::measure_into(command, commandrec);
         }
     }
 

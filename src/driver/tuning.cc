@@ -47,12 +47,13 @@
 # include <cstring>
 # include <limits>
 # include <map>
-# include <unordered_map>
 # include <utility>
 # include <vector>
 
 XKRT_NAMESPACE_USE;
 using namespace XKRT_NAMESPACE::tuning;
+
+# if XKRT_SUPPORT_AUTOTUNING
 
 /* pooled measurements of one choice */
 typedef struct  pool_t
@@ -91,7 +92,8 @@ typedef struct  pool_t
 
 }               pool_t;
 
-/* a command measuring a choice, until it adopts the decision */
+/* a command measuring a choice, until it adopts the decision. Held by the
+ * command (command_t::tuning.member[kind]). */
 typedef struct  member_t
 {
     pool_t * pool;
@@ -104,31 +106,9 @@ typedef struct  member_t
 
 }               member_t;
 
-/* a command's duration measurements */
-typedef struct  duration_t
-{
-    /* warm-up included */
-    unsigned int samples;
-
-    duration_t(void) : samples(0) {}
-
-}               duration_t;
-
-/* replays spent waiting for a graph's durations */
-typedef struct  graph_wait_t
-{
-    unsigned int replays;
-
-    graph_wait_t(void) : replays(0) {}
-
-}               graph_wait_t;
-
 /* protects every container below */
 static spinlock_t lock = SPINLOCK_INITIALIZER;
 static std::map<std::pair<choice_kind_t, pool_key_t>, pool_t> pools;
-static std::map<std::pair<choice_kind_t, const command_t *>, member_t> members;
-static std::unordered_map<const command_t *, duration_t> durations;
-static std::unordered_map<const cgir::command_graph_t *, graph_wait_t> graph_waits;
 static std::atomic<unsigned int> nsamples(3);
 
 static const char *
@@ -183,39 +163,22 @@ copy_out(const member_t & m, void * saved, size_t saved_size)
         memcpy(saved, m.saved.data(), saved_size);
 }
 
-/* The non-pack commands of `cg`, and of the packs in it, recursively. */
-static void
-collect_leaves(cgir::command_graph_t * cg, std::vector<command_t *> & out)
+/* the command's membership slot for `kind`. Lock held. */
+static inline member_t *&
+member_slot(const command_t * command, choice_kind_t kind)
 {
-    /* not with cg->walk: its per-node stamps are not safe against a
-     * concurrent walk of a pack's graph by a device thread */
-    std::unordered_map<cgir::command_graph_node_t *, bool> seen;
-    std::vector<cgir::command_graph_node_t *> todo;
-    todo.push_back(cg->node_get_entry());
-    seen[cg->node_get_entry()] = true;
-    while (!todo.empty())
-    {
-        cgir::command_graph_node_t * node = todo.back();
-        todo.pop_back();
-        if (node->type == cgir::COMMAND_GRAPH_NODE_TYPE_COMMAND && node->command)
-        {
-            if (node->command->type == cgir::COMMAND_TYPE_PACK && node->command->pack.cg)
-                collect_leaves(node->command->pack.cg, out);
-            else if (node->command->type == cgir::COMMAND_TYPE_EMPTY)
-                ;   /* nothing to time */
-            else
-                out.push_back((command_t *) node->command);
-        }
-        for (cgir::command_graph_node_t * succ : node->successors)
-        {
-            if (!seen[succ])
-            {
-                seen[succ] = true;
-                todo.push_back(succ);
-            }
-        }
-    }
+    return reinterpret_cast<member_t *&>(const_cast<command_t *>(command)->tuning.member[kind]);
 }
+
+/* forget the command's membership for `kind`. Lock held. */
+static inline void
+member_forget(member_t *& m)
+{
+    delete m;
+    m = NULL;
+}
+
+# endif /* XKRT_SUPPORT_AUTOTUNING */
 
 cgir::command_prog_variant_t
 XKRT_NAMESPACE::tuning::variant_of(int candidate)
@@ -227,6 +190,8 @@ XKRT_NAMESPACE::tuning::variant_of(int candidate)
         default:                      return cgir::CGIR_COMMAND_PROG_VARIANT_UNDECIDED;
     }
 }
+
+# if XKRT_SUPPORT_AUTOTUNING
 
 void
 XKRT_NAMESPACE::tuning::configure(unsigned int samples)
@@ -257,8 +222,8 @@ XKRT_NAMESPACE::tuning::choose(
 
     SPINLOCK_LOCK(lock);
     {
-        auto it = members.find(std::make_pair(kind, command));
-        if (it == members.end())
+        member_t *& slot = member_slot(command, kind);
+        if (slot == NULL)
         {
             pool_t & p = pools[std::make_pair(kind, key)];
             if (p.n == 0)
@@ -274,21 +239,20 @@ XKRT_NAMESPACE::tuning::choose(
                 if (nsamples.load(std::memory_order_relaxed) == 0)
                     p.decision = 0;
             }
-            member_t m;
-            m.pool     = &p;
-            m.launches = p.ncmds++;   /* stagger the first candidate across the pool */
+            slot = new member_t();
+            slot->pool     = &p;
+            slot->launches = p.ncmds++;   /* stagger the first candidate across the pool */
             if (saved && saved_size)
-                m.saved.assign((unsigned char *) saved, (unsigned char *) saved + saved_size);
-            it = members.emplace(std::make_pair(kind, command), std::move(m)).first;
+                slot->saved.assign((unsigned char *) saved, (unsigned char *) saved + saved_size);
         }
 
-        member_t & m = it->second;
+        member_t & m = *slot;
         copy_out(m, saved, saved_size);
         pool_t * p = m.pool;
         if (p->decision != UNDECIDED)
         {
             k = p->decision;
-            members.erase(it);
+            member_forget(slot);
         }
         else
         {
@@ -310,12 +274,12 @@ XKRT_NAMESPACE::tuning::settle(choice_kind_t kind, const command_t * command, in
 
     SPINLOCK_LOCK(lock);
     {
-        auto it = members.find(std::make_pair(kind, command));
-        if (it != members.end())
+        member_t *& slot = member_slot(command, kind);
+        if (slot)
         {
-            copy_out(it->second, saved, saved_size);
-            d = it->second.pool->decision;
-            members.erase(it);
+            copy_out(*slot, saved, saved_size);
+            d = slot->pool->decision;
+            member_forget(slot);
         }
     }
     SPINLOCK_UNLOCK(lock);
@@ -330,19 +294,32 @@ XKRT_NAMESPACE::tuning::decided(choice_kind_t kind, const command_t * command)
 
     SPINLOCK_LOCK(lock);
     {
-        auto it = members.find(std::make_pair(kind, command));
-        r = (it != members.end() && it->second.pool->decision != UNDECIDED);
+        const member_t * m = member_slot(command, kind);
+        r = (m && m->pool->decision != UNDECIDED);
     }
     SPINLOCK_UNLOCK(lock);
 
     return r;
 }
 
+void
+XKRT_NAMESPACE::tuning::measure_into(command_t * command, command_t * into)
+{
+    /* before the command is committed: its launch, on the device thread, is
+     * ordered after this by the queue */
+    command->tuning.into = into;
+    command->flags = (command_flag_t) (command->flags | COMMAND_FLAG_MEASURE);
+}
+
 bool
 XKRT_NAMESPACE::tuning::measure(const command_t * command, sink_t * trial)
 {
-    if (command->flags & COMMAND_FLAG_MEASURE)
-        trial->command = command;
+    if ((command->flags & COMMAND_FLAG_MEASURE) && command->tuning.into)
+    {
+        /* one launch: the record takes its duration once */
+        trial->into = command->tuning.into;
+        const_cast<command_t *>(command)->tuning.into = NULL;
+    }
     return !trial->empty();
 }
 
@@ -359,81 +336,18 @@ XKRT_NAMESPACE::tuning::record(const sink_t & s, double seconds)
             p->seconds[s.candidate].push_back(seconds);
         try_decide_locked(p);
     }
-    if (s.command)
-    {
-        duration_t & d = durations[s.command];
-        if (d.samples++ > 0)
-        {
-            /* the command is not running: its replay is the one being timed */
-            command_t * c = const_cast<command_t *>(s.command);
-            const uint64_t ns = (uint64_t) std::max(1.0, 1e9 * seconds);
-            c->duration = (c->duration == 0) ? ns : std::min(c->duration, ns);
-        }
-    }
+    if (s.into)
+        s.into->duration = (uint64_t) std::max(1.0, 1e9 * seconds);
     SPINLOCK_UNLOCK(lock);
-}
-
-bool
-XKRT_NAMESPACE::tuning::duration_settled(const command_t * command)
-{
-    bool r;
-
-    SPINLOCK_LOCK(lock);
-    {
-        auto it = durations.find(command);
-        r = (it != durations.end() &&
-             it->second.samples > std::max(1u, nsamples.load(std::memory_order_relaxed)));
-    }
-    SPINLOCK_UNLOCK(lock);
-
-    return r;
 }
 
 void
-XKRT_NAMESPACE::tuning::replay_prepare(cgir::command_graph_t * cg)
+XKRT_NAMESPACE::tuning::forget_members(command_t * command)
 {
-    if (!cg->durations_wanted)
-        return ;
-
-    /* The commands to time: every command but packs, down into packs. A pack
-     * is not timed itself -- it runs unpacked and serialized while its
-     * commands are being timed, which says nothing of its packed execution --
-     * and the pass weighs it by its inner critical path instead. */
-    std::vector<command_t *> cmds;
-    collect_leaves(cg, cmds);
-
-    bool settled = true;
-    for (command_t * c : cmds)
-        settled = settled && duration_settled(c);
-
-    /* give up waiting after enough replays: warm-up + samples, with slack for
-     * commands that start late (a choice still being measured) */
-    unsigned int replays;
     SPINLOCK_LOCK(lock);
-    replays = graph_waits[cg].replays++;
-    SPINLOCK_UNLOCK(lock);
-    const unsigned int bound = 4 * (std::max(1u, samples()) + 1) + 8;
-
-    if (!settled && replays < bound)
-    {
-        for (command_t * c : cmds)
-            c->flags = c->flags | COMMAND_FLAG_MEASURE;
-        return ;
-    }
-
-    for (command_t * c : cmds)
-        c->flags = (command_flag_t) (c->flags & ~COMMAND_FLAG_MEASURE);
-    cg->optimize(cgir::COMMAND_GRAPH_PASS_CRITICAL_PATH);
-    if (cg->durations_wanted)
-    {
-        LOGGER_INFO("critical path: %zu commands, some never timed after %u replays: "
-                    "they weigh nothing", cmds.size(), replays);
-        cg->durations_wanted = false;
-    }
-    else
-        LOGGER_INFO("critical path: %zu commands timed over %u replays: priorities set",
-                    cmds.size(), replays);
-    SPINLOCK_LOCK(lock);
-    graph_waits.erase(cg);
+    for (int k = 0 ; k < XKRT_TUNING_CHOICES ; ++k)
+        member_forget(member_slot(command, (choice_kind_t) k));
     SPINLOCK_UNLOCK(lock);
 }
+
+# endif /* XKRT_SUPPORT_AUTOTUNING */

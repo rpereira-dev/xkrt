@@ -76,6 +76,9 @@ typedef struct  queue_cu_t
             cusolverDnHandle_t handle;
         } solver;
 
+        /* the device of the queue */
+        device_driver_id_t device_driver_id;
+
     } cu;
 }               queue_cu_t;
 

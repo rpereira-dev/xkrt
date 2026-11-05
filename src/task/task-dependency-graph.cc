@@ -46,7 +46,8 @@ XKRT_NAMESPACE_USE;
 void
 runtime_t::task_dependency_graph_record_start(
     task_dependency_graph_t * tdg,
-    bool execute_commands
+    bool execute_commands,
+    bool measure_commands
 ) {
     /* wait for the completion of previously spawned tasks */
     this->task_wait();
@@ -63,7 +64,11 @@ runtime_t::task_dependency_graph_record_start(
     task->flags |= TASK_FLAG_GRAPH_RECORDING;
 
     if (execute_commands)
+    {
         task->flags |= TASK_FLAG_GRAPH_EXECUTE_COMMAND;
+        if (measure_commands)
+            task->flags |= TASK_FLAG_GRAPH_MEASURE_COMMAND;
+    }
 
     task_gph_info_t * gph = TASK_GPH_INFO(task, task->flags);
     assert(gph);
@@ -85,7 +90,7 @@ runtime_t::task_dependency_graph_record_stop(void)
 
     assert(task->flags & TASK_FLAG_GRAPH);
     assert(task->flags & TASK_FLAG_GRAPH_RECORDING);
-    task->flags &= ~(TASK_FLAG_GRAPH_RECORDING | TASK_FLAG_GRAPH_EXECUTE_COMMAND);
+    task->flags &= ~(TASK_FLAG_GRAPH_RECORDING | TASK_FLAG_GRAPH_EXECUTE_COMMAND | TASK_FLAG_GRAPH_MEASURE_COMMAND);
 
     task_gph_info_t * gph = TASK_GPH_INFO(task, task->flags);
     assert(gph);

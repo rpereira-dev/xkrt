@@ -43,6 +43,8 @@
 # include <xkrt/driver/queue.h>
 # include <xkrt/logger/todo.h>
 
+# include "tuning.hpp"
+
 XKRT_NAMESPACE_BEGIN;
 
 //////////////
@@ -284,7 +286,10 @@ __complete_command_internal(
      * commands pushed for replay) are left untouched. Done last: callbacks and
      * stats above still read 'cmd'. */
     if (cmd->flags & COMMAND_FLAG_POOLED)
+    {
+        tuning::forget(cmd);
         queue->pool.free(cmd);
+    }
 }
 
 void

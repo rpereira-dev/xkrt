@@ -65,10 +65,11 @@ typedef enum    xkrt_task_flags_t
     TASK_FLAG_GRAPH_EXECUTE_COMMAND = (1 <<  9),    // recorded commands are also executed
     TASK_FLAG_REQUEUE               = (1 << 10),    // must be re-queued after returning from its routine
     TASK_FLAG_UNDEFERABLE           = (1 << 11),    // undeferred task (OpenMP `if(0)`): scheduled normally (any thread may run it), but the encountering thread suspends until it completed (see runtime_t::task_wait(task_t*))
+    TASK_FLAG_GRAPH_MEASURE_COMMAND = (1 << 12),    // recorded commands that are executed are also timed, their duration stored in their record (cgir `critical-path` pass)
 
     // Use for debugging
 
-    TASK_FLAG_MAX                   = (1 << 12)
+    TASK_FLAG_MAX                   = (1 << 13)
 
     // support me in the future
       // TASK_FLAG_CANCEL        = (1 << X), // cancelled

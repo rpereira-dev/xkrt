@@ -58,11 +58,18 @@
  *     events around a device launch) and how a candidate is installed are the
  *     driver's business; this module only keeps the books.
  *
- *  2. Durations. While a command graph asks for them (cgir
- *     command_graph_t::durations_wanted, set by the `critical-path` pass), the
- *     runtime flags its commands COMMAND_FLAG_MEASURE; drivers time the
- *     flagged launches and report them here, which keeps each command's best
- *     time in cgir::command_t::duration (ns), the first launch again discarded.
+ *  2. Durations. While a command graph is recorded for the cgir
+ *     `critical-path` pass, each command the recording executes is flagged
+ *     COMMAND_FLAG_MEASURE and bound to its recorded copy (measure_into);
+ *     drivers time its launch and report it here, which writes it into the
+ *     copy's cgir::command_t::duration (ns). There is one sample per command:
+ *     its execution while recording. The pass then runs with the durations
+ *     when the graph is optimized, and replays are never timed for it.
+ *
+ *  The per-command state (pool memberships, the record receiving a duration)
+ *  is held by the command itself (command_t::tuning). All of this is compiled
+ *  only with USE_AUTOTUNING (XKRT_SUPPORT_AUTOTUNING); without it, the API
+ *  below is inline stubs that never measure.
  *
  *  Thread-safe.
  */
@@ -87,6 +94,7 @@ enum choice_kind_t
     CHOICE_VARIANT,
     CHOICE_GRID,
 };
+static_assert(CHOICE_GRID + 1 == XKRT_TUNING_CHOICES, "command_t::tuning.member has one slot per choice kind");
 
 /* The candidates of a CHOICE_VARIANT, in the order they are tried (ties go to
  * the first: the JIT). */
@@ -113,20 +121,22 @@ struct sink_t
 {
     void * pool;
     int candidate;
-    const command_t * command;
+    command_t * into;   /* the recorded command receiving the duration */
 
     sink_t(void) :
         pool(NULL),
         candidate(UNDECIDED),
-        command(NULL)
+        into(NULL)
     {}
 
     inline bool
     empty(void) const
     {
-        return this->pool == NULL && this->command == NULL;
+        return this->pool == NULL && this->into == NULL;
     }
 };
+
+# if XKRT_SUPPORT_AUTOTUNING
 
 /* Timed launches per candidate (XKRT_PROG_VARIANT_SAMPLES), and per command
  * duration. Set once from the runtime configuration; 3 until then. 0 decides
@@ -158,24 +168,52 @@ int settle(choice_kind_t kind, const command_t * command, int fallback,
 /* Whether `command` joined the `kind` choice and its pool is decided. */
 bool decided(choice_kind_t kind, const command_t * command);
 
+/* Time the next launch of `command`, a command executed while recording a
+ * graph, and write its duration into `into`, its recorded copy. Flags
+ * `command` COMMAND_FLAG_MEASURE. */
+void measure_into(command_t * command, command_t * into);
+
 /* Add `command`'s duration to `*trial` if its launch should also be timed for
- * it (COMMAND_FLAG_MEASURE). Returns whether `*trial` is non-empty. */
+ * it (COMMAND_FLAG_MEASURE, see measure_into). Returns whether `*trial` is
+ * non-empty. */
 bool measure(const command_t * command, sink_t * trial);
 
 /* Report the time of a timed execution. */
 void record(const sink_t & s, double seconds);
 
-/* Whether `command` has a settled duration: samples() timed launches after
- * the warm-up. */
-bool duration_settled(const command_t * command);
+/* Forget the tuning state of `command`, about to be freed (e.g. a pooled
+ * command that joined a choice and never adopted its decision). */
+void forget_members(command_t * command);
+inline void
+forget(command_t * command)
+{
+    for (void * m : command->tuning.member)
+        if (m)
+        {
+            forget_members(command);
+            return ;
+        }
+}
 
-/* Before a replay of `cg`: if the graph wants durations, flag its commands
- * (down into packs, packs themselves excepted) for timing until they are all
- * measured, then run the `critical-path` pass
- * again with them (so that their priorities reflect what they cost) and
- * unflag them. Gives up after a bounded number of replays (a command that is
- * never launched, a driver that cannot time) and keeps what it has. */
-void replay_prepare(cgir::command_graph_t * cg);
+# else /* !XKRT_SUPPORT_AUTOTUNING */
+
+/* Auto-tuning compiled out (USE_AUTOTUNING=OFF): nothing is measured, every
+ * choice is its first candidate (the JIT'd code, the recorded launch size),
+ * as with XKRT_PROG_VARIANT_SAMPLES=0, and commands get no duration. */
+inline void     configure(unsigned int) {}
+inline unsigned samples(void) { return 0; }
+inline int choose(choice_kind_t, const command_t *, const pool_key_t &, unsigned int,
+                  const char *, const std::function<std::string(unsigned int)> &,
+                  void *, size_t, sink_t * trial) { *trial = sink_t(); return 0; }
+inline int settle(choice_kind_t, const command_t *, int fallback,
+                  void * = nullptr, size_t = 0) { return fallback; }
+inline bool decided(choice_kind_t, const command_t *) { return false; }
+inline void measure_into(command_t *, command_t *) {}
+inline bool measure(const command_t *, sink_t * trial) { return !trial->empty(); }
+inline void record(const sink_t &, double) {}
+inline void forget(command_t *) {}
+
+# endif /* XKRT_SUPPORT_AUTOTUNING */
 
 } /* namespace tuning */
 XKRT_NAMESPACE_END

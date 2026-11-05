@@ -33,6 +33,7 @@ include(BooleanUtils)
 xkoption(ENABLE_HEAVY_DEBUG "Heavy assertion tests in the khp-tree structure, setting this variable to 'ON' will considerably slowdown task insertion, but can help debugging the khp-trees" OFF)
 xkoption(STRICT       "Enable strict compilation mode" OFF)
 xkoption(BUILD_C_API  "Build the C API" ON)
+xkoption(USE_AUTOTUNING "Measure launches to tune them: a program's variant (JIT or ahead-of-time) and launch size, and command durations for the cgir `critical-path` pass. Adds the tuning state to every command (command_t::tuning). If OFF, launches are never timed: the JIT'd code and recorded launch size are used, and commands have no duration." ON)
 
 # Memory assistant options
 xkoption(USE_MEMORY_REGISTER_OVERFLOW_PROTECTION "Enable the protection of memory copies over regions that are not continuously registered, by splitting into multiple copies, to avoid cuda crashes" ON)

@@ -53,6 +53,8 @@
 # include <climits>
 # include <new>
 
+# include "tuning.hpp"
+
 XKRT_NAMESPACE_BEGIN;
 
 static void
@@ -674,7 +676,10 @@ driver_device_command_queue_launch_ready(
         {
             cmd->completion_callback_raise();
             if (cmd->flags & COMMAND_FLAG_POOLED)
+            {
+                tuning::forget(cmd);
                 queue->pool.free(cmd);
+            }
             queue->ready_commit_synchronous();
         }
         /* else, keep it in the pending region [r, s) (same slot, no copy) */

@@ -60,6 +60,9 @@
 /* maximum number of callback per command */
 # define XKRT_COMMAND_CALLBACKS_MAX (2)
 
+/* number of auto-tuning choice kinds (tuning::choice_kind_t) */
+# define XKRT_TUNING_CHOICES (2)
+
 /* device ids */
 # define XKRT_HOST_DEVICE_UNIQUE_ID         ((cgir_device_unique_id_t)0)
 # define XKRT_UNSPECIFIED_DEVICE_UNIQUE_ID  CGIR_UNSPECIFIED_DEVICE_UNIQUE_ID

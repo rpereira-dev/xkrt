@@ -45,6 +45,7 @@
 
 # include <xkrt/callback.h>
 # include <xkrt/namespace.h>
+# include <xkrt/support.h>
 # include <xkrt/data-structures/memory-pool.h>
 # include <xkrt/sync/mutex.h>
 # include <xkrt/sync/spinlock.h>
@@ -75,8 +76,9 @@ typedef enum    command_flag_t
     COMMAND_FLAG_POOLED         = (1 << 3),
 
     /* if the driver should time the command's execution and report it (see
-     * src/driver/tuning.hpp): its graph wants durations for the
-     * `critical-path` pass. Set and cleared by the replay. */
+     * src/driver/tuning.hpp): the command runs while a graph is recorded for
+     * the `critical-path` pass, and its duration goes to its recorded copy.
+     * Set on the executed command only, never on the recorded one. */
     COMMAND_FLAG_MEASURE        = (1 << 4),
 
 }               command_flag_t;
@@ -133,6 +135,20 @@ struct command_t : cgir::command_t
         callback_t launched;
     } order;
 
+# if XKRT_SUPPORT_AUTOTUNING
+    /* Auto-tuning state (src/driver/tuning.hpp), owned by the tuning module */
+    struct {
+        /* per choice kind (tuning::choice_kind_t): the command's membership
+         * in the choice's pool (a tuning::member_t), until it adopts the
+         * decision. NULL if none. */
+        void * member[XKRT_TUNING_CHOICES];
+
+        /* the recorded command receiving the duration of the command's next
+         * launch (COMMAND_FLAG_MEASURE, see tuning::measure_into) */
+        command_t * into;
+    } tuning;
+# endif
+
     /* constructor */
     command_t(
         cgir::command_type_t type,
@@ -149,6 +165,12 @@ struct command_t : cgir::command_t
             .event = NULL,
             .launched = { .func = NULL }
         }
+# if XKRT_SUPPORT_AUTOTUNING
+        , tuning{
+            .member = { NULL },
+            .into = NULL
+        }
+# endif
     {
     }
 

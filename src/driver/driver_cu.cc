@@ -1133,8 +1133,10 @@ cu_prog_prepare(device_driver_id_t device_driver_id, cgir::command_t * command)
  * protocol is the one of driver/tuning.hpp; here, a measured launch is      *
  * bracketed by a pair of events, read back later without blocking.          *
  *                                                                           *
- * The same events time any command whose graph wants durations             *
- * (COMMAND_FLAG_MEASURE), for the cgir `critical-path` pass.                *
+ * The same events time any command executed while a graph is recorded     *
+ * for the cgir `critical-path` pass (COMMAND_FLAG_MEASURE). Such a command  *
+ * is harvested before it completes, so that its record has its duration    *
+ * once the recording is over.                                               *
  *                                                                           *
  * A kernel inside a CUDA graph cannot be timed on its own, so a command     *
  * pack holding undecided programs is executed unpacked -- each command      *
@@ -1435,9 +1437,8 @@ cu_pack_calib_get(cgir::command_graph_t * cg)
 }
 
 /* Whether the pack `command` must still run unpacked to measure the programs it
- * holds (directly or in nested packs): their variant, their launch size, or
- * the duration of its commands (for the cgir `critical-path` pass, whose
- * priorities the graph's nodes then carry, see cu_graph_node_priority). Once false, stays false. A pack that
+ * holds (directly or in nested packs): their variant or their launch size.
+ * Once false, stays false. A pack that
  * keeps finding undecided programs past a generous bound stops measuring --
  * the remaining ones are settled on the JIT'd code by cu_prog_variant_finalize
  * when the graph is built. */
@@ -1464,8 +1465,6 @@ cu_pack_calibrating(device_driver_id_t device_driver_id, cgir::command_t * comma
             else if (c->type == cgir::COMMAND_TYPE_PROG && cu_variant_open(c->prog) &&
                      !tuning::decided(tuning::CHOICE_VARIANT, (const command_t *) c))
                 undecided = true;
-            else if (((command_t *) c)->flags & COMMAND_FLAG_MEASURE)
-                undecided = true;   /* its duration is being measured */
         }
     }
     if (!undecided)
@@ -2183,6 +2182,8 @@ XKRT_DRIVER_ENTRYPOINT(command_execute)(
     CUstream stream = (CUstream) NULL;
     XKRT_DRIVER_ENTRYPOINT(command_launch_with_stream)(device_driver_id, stream, command);
     CU_SAFE_CALL(cuStreamSynchronize(stream));
+    if (command->flags & COMMAND_FLAG_MEASURE)
+        cu_timed_harvest(device_driver_id);
     return 0;
 }
 
@@ -2260,6 +2261,8 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_wait)(
     assert(event);
 
     CU_SAFE_CALL(cuEventSynchronize(*event));
+    if (command->flags & COMMAND_FLAG_MEASURE)
+        cu_timed_harvest(queue->cu.device_driver_id);
 
     return 0;
 }
@@ -2294,9 +2297,24 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_progress)(
                 if (res == CUDA_ERROR_NOT_READY)
                     r = EINPROGRESS;
                 else if (res == CUDA_SUCCESS)
+                {
+                    /* a timed command: its timing events precede its slot
+                     * event on the stream, so they are complete too */
+                    if (command->flags & COMMAND_FLAG_MEASURE)
+                        cu_timed_harvest(queue->cu.device_driver_id);
                     iqueue->complete_command(p);
+                }
+                /* the CUDA driver was torn down: the process is exiting
+                 * (libcuda's destructors ran before this thread stopped
+                 * polling). Nothing can complete any more: leave it. */
+                else if (res == CUDA_ERROR_DEINITIALIZED)
+                    r = EINPROGRESS;
                 else
-                    LOGGER_FATAL("Error querying event");
+                {
+                    const char * name = NULL;
+                    cuGetErrorName(res, &name);
+                    LOGGER_FATAL("Error querying event: %s (%d)", name ? name : "?", (int) res);
+                }
                 break ;
             }
 
@@ -2339,6 +2357,8 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_create)(
     /*************************/
     /* do cu specific init   */
     /*************************/
+
+    queue->cu.device_driver_id = device->driver_id;
 
     /* events */
     queue->cu.events.buffer = (CUevent *) (queue + 1);

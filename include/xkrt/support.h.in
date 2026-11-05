@@ -95,6 +95,12 @@
 #  error "`XKRT_MEMORY_REGISTER_ASSISTED` is set, but `XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION` or `XKRT_MEMORY_REGISTER_PAGE` are not. Please enable."
 # endif
 
+/* If the runtime was compiled with auto-tuning: launches measured to choose
+ * a program's variant and launch size, and to give commands their duration
+ * (cgir `critical-path` pass). Changes the layout of command_t
+ * (command_t::tuning), so every user of command_t must see the same value. */
+# define XKRT_SUPPORT_AUTOTUNING        @USE_AUTOTUNING@
+
 /* Disable all logging activities */
 # define XKRT_SHUT_UP @USE_SHUT_UP@
 # define LOGGER_SHUT_UP XKRT_SHUT_UP
