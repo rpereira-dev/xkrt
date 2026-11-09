@@ -552,26 +552,19 @@ driver_t::device_offloader_init_thread(
     assert(i <= device->nqueues_per_thread);
 }
 
+/** launch commited (non-yet-launched) commands on the given device */
 static inline int
 driver_device_command_queue_launch_ready(
     driver_t * driver,
     device_t * device,
-    command_queue_t * queue,
-    int max = INT_MAX
+    command_queue_t * queue
 ) {
     assert(driver->type == device->driver_type);
 
     int r = 0;
-
-    /* single consumer: launch up to `max` ready (committed, not-yet-launched)
-     * commands -- one, from device_offloader_launch, see the launch order there --
-     * in submission order, keeping each in the pending region to await completion.
-     * Production is lock-free, so a completion/launch callback re-submitting to the
-     * same queue cannot deadlock -- no queue lock is held here. */
     xkrt_command_queue_list_counter_t p;
     command_t * cmd;
-    int launched = 0;
-    while (launched++ < max && (cmd = queue->ready_peek(&p)) != NULL)
+    while ((cmd = queue->ready_peek(&p)) != NULL)
     {
         LOGGER_DEBUG(
             "Decoding command `%s` on queue %p of type `%s` - slot=%u",
@@ -609,13 +602,7 @@ driver_device_command_queue_launch_ready(
                     break ;
                 }
                 /* otherwise the driver launches the program via its variadic
-                 * launcher, whose function must have been JIT-compiled: the
-                 * 'prog-fuse' pass leaves it NULL and requires the 'jit' pass.
-                 * Exception: a device (GPU) prog is JIT-compiled to PTX by the
-                 * 'jit' pass but keeps fn == NULL here -- the device driver loads
-                 * the PTX (cuModuleLoadData) and resolves fn lazily at launch.
-                 * Let those fall through; only a prog with neither a fn nor a
-                 * loadable PTX source truly "forgot to JIT". */
+                 * launcher, or via a JIT-compiled version */
                 const bool driver_will_load =
                     cmd->prog.source.type == cgir::COMMAND_PROG_SOURCE_TYPE_PTX &&
                     cmd->prog.source.content.llvmir.raw != NULL;
@@ -666,12 +653,7 @@ driver_device_command_queue_launch_ready(
             }
         }
 
-        /* if the command is synchronous, it is completed now. Such a command is
-         * NOT kept in the pending region, so complete 'cmd' directly (raising its
-         * callbacks and recycling it if pool-owned) rather than through the
-         * completion path. NOTE: today all synchronous commands are also
-         * serialized and handled inline in command_submit, so this branch is not
-         * exercised by the queue; it is kept correct for robustness. */
+        /* if the command is synchronous, it is completed now. */
         if (cmd->flags & COMMAND_FLAG_SYNCHRONOUS)
         {
             cmd->completion_callback_raise();
@@ -707,28 +689,11 @@ driver_t::device_offloader_launch(
 ) {
     int r = 0;
 
-    unsigned int bgn = (qtype == XKRT_QUEUE_TYPE_ALL) ?                    0 : qtype;
+    unsigned int bgn = (qtype == XKRT_QUEUE_TYPE_ALL) ?                   0 : qtype;
     unsigned int end = (qtype == XKRT_QUEUE_TYPE_ALL) ? XKRT_QUEUE_TYPE_ALL : qtype + 1;
-    /* Launch order. This thread launches the commands of all its queues (one
-     * per stream), one at a time, and each launch takes it a few microseconds
-     * (driver calls, events). A command reaches the device only once it is
-     * launched, so when several are ready at the same time, the order of their
-     * launches decides which ones wait. Draining each queue in turn would make
-     * that order an accident of which queue each command was pushed to.
-     *
-     * Instead, launch one command at a time: among the head commands of the
-     * queues, the one with the most work depending on it. That is
-     * command_t::priority, set by the cgir `critical-path` pass to the measured
-     * time of the longest chain of commands starting at this one: delaying
-     * that command delays the whole chain behind it by as much, whereas a
-     * command with a shorter chain can wait without delaying anything.
-     * Measured on gpu07 (A100), with the pass: LULESH -5 to -7% per iteration,
-     * CG/CR within -2%. Without the pass every priority is 0: the first queue
-     * with a ready command wins, which is the queue-by-queue order. */
-    for (;;)
+    for (bool any = true ; any ; )
     {
-        command_queue_t * best = NULL;
-        uint64_t best_priority = 0;
+        any = false;
         for (unsigned int s = bgn ; s < end ; ++s)
         {
             for (int i = 0 ; i < device->count[s] ; ++i)
@@ -736,18 +701,12 @@ driver_t::device_offloader_launch(
                 command_queue_t * queue = device->queues[tid][s][i];
                 assert(queue);
 
-                xkrt_command_queue_list_counter_t p;
-                command_t * cmd = queue->ready_peek(&p);
-                if (cmd && (best == NULL || cmd->priority > best_priority))
-                {
-                    best = queue;
-                    best_priority = cmd->priority;
-                }
+                if (!queue->has_ready())
+                    continue ;
+                r += driver_device_command_queue_launch_ready(this, device, queue);
+                any = true;
             }
         }
-        if (best == NULL)
-            break ;
-        r += driver_device_command_queue_launch_ready(this, device, best, 1);
     }
 
     return r;

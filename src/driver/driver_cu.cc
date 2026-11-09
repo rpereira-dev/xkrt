@@ -677,9 +677,9 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_suggest)(
     switch (qtype)
     {
         case (XKRT_QUEUE_TYPE_KERN):
-            return 8;
+            return 16;
         default:
-            return 4;
+            return 8;
     }
 }
 
@@ -2188,6 +2188,27 @@ XKRT_DRIVER_ENTRYPOINT(command_execute)(
 }
 
 int
+XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
+    command_type_t type
+) {
+    switch (type)
+    {
+        case (cgir::COMMAND_TYPE_EMPTY):
+        case (cgir::COMMAND_TYPE_PROG):
+        case (cgir::COMMAND_TYPE_COPY_H2D_1D):
+        case (cgir::COMMAND_TYPE_COPY_D2H_1D):
+        case (cgir::COMMAND_TYPE_COPY_D2D_1D):
+        case (cgir::COMMAND_TYPE_COPY_H2D_2D):
+        case (cgir::COMMAND_TYPE_COPY_D2H_2D):
+        case (cgir::COMMAND_TYPE_COPY_D2D_2D):
+            return true;
+
+        default:
+            return 0;
+    }
+}
+
+int
 XKRT_DRIVER_ENTRYPOINT(command_queue_launch)(
     device_driver_id_t device_driver_id,
     command_queue_t * iqueue,
@@ -2659,8 +2680,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 
     # define REGISTER(func) driver->super.f_##func = XKRT_DRIVER_ENTRYPOINT(func)
 
-    driver->super.device_ordering = true;
-
     REGISTER(init);
     REGISTER(finalize);
 
@@ -2708,6 +2727,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(command_queue_wait);
 
     REGISTER(command_execute);
+    REGISTER(command_can_be_device_ordered);
 
     REGISTER(module_load);
     REGISTER(module_unload);
