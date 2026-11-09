@@ -500,57 +500,51 @@ XKRT_DRIVER_ENTRYPOINT(command_graph_replay_node_launched)(
  *
  * Set up once per graph, on its first replay. */
 
-/* Return the driver if the node is a command its device can order, else NULL */
-static driver_t *
+/* Return the driver of the device of that node */
+static inline driver_t *
+__command_graph_node_driver(
+    runtime_t * runtime,
+    command_graph_node_t * node
+) {
+    device_t * device = runtime->device_get(node->device_unique_id);
+    assert(device);
+
+    driver_t * driver = runtime->driver_get(device->driver_type);
+    assert(driver);
+    assert(driver->f_command_can_be_device_ordered);
+
+    return driver;
+}
+
+/* Return true if the node is a command that its device can order */
+static bool
 __command_graph_node_orderable(
     runtime_t * runtime,
     command_graph_node_t * node
 ) {
     if (node->type != cgir::COMMAND_GRAPH_NODE_TYPE_COMMAND || node->command == NULL)
-        return NULL;
-    if (node->device_unique_id == XKRT_HOST_DEVICE_UNIQUE_ID ||
-        node->device_unique_id == XKRT_UNSPECIFIED_DEVICE_UNIQUE_ID)
-        return NULL;
+        return false;
+    if (node->device_unique_id == XKRT_UNSPECIFIED_DEVICE_UNIQUE_ID)
+        return false;
     if (((command_t *) node->command)->flags & COMMAND_FLAG_PROG_LAUNCHER)
-        return NULL;
+        return false;
 
-    /* programs, copies and empty commands: commands the driver launches on
-     * one of its streams */
-    switch (node->command->type)
-    {
-        case (cgir::COMMAND_TYPE_EMPTY):
-        case (cgir::COMMAND_TYPE_PROG):
-        case (cgir::COMMAND_TYPE_COPY_H2D_1D):
-        case (cgir::COMMAND_TYPE_COPY_D2H_1D):
-        case (cgir::COMMAND_TYPE_COPY_D2D_1D):
-        case (cgir::COMMAND_TYPE_COPY_H2D_2D):
-        case (cgir::COMMAND_TYPE_COPY_D2H_2D):
-        case (cgir::COMMAND_TYPE_COPY_D2D_2D):
-            break ;
-        default:
-            return NULL;
-    }
-
-    device_t * device = runtime->device_get(node->device_unique_id);
-    if (device == NULL)
-        return NULL;
-
-    driver_t * driver = runtime->driver_get(device->driver_type);
-    if (driver == NULL || !driver->device_ordering)
-        return NULL;
-
-    return driver;
+    driver_t * driver = __command_graph_node_driver(runtime, node);
+    return driver->f_command_can_be_device_ordered(node->command->type);
 }
 
-/* Whether the node waits on the device for its predecessor `p`: both are
- * orderable commands of one driver */
+/* Return true if the node waits on the device for its predecessor `p`: both
+ * are orderable commands of devices of the same driver */
 static inline bool
 __command_graph_edge_orderable(
     runtime_t * runtime,
-    driver_t * driver,
+    command_graph_node_t * node,
     cgir::command_graph_node_t * p
 ) {
-    return driver && __command_graph_node_orderable(runtime, (command_graph_node_t *) p) == driver;
+    command_graph_node_t * pred = (command_graph_node_t *) p;
+    return __command_graph_node_orderable(runtime, node) &&
+           __command_graph_node_orderable(runtime, pred) &&
+           __command_graph_node_driver(runtime, node) == __command_graph_node_driver(runtime, pred);
 }
 
 /* Return the number of predecessors the node waits for on the device */
@@ -559,10 +553,9 @@ __command_graph_node_nwaits(
     runtime_t * runtime,
     command_graph_node_t * node
 ) {
-    driver_t * driver = __command_graph_node_orderable(runtime, node);
     uint32_t nwaits = 0;
     for (cgir::command_graph_node_t * p : node->predecessors)
-        if (__command_graph_edge_orderable(runtime, driver, p))
+        if (__command_graph_edge_orderable(runtime, node, p))
             ++nwaits;
     return nwaits;
 }
@@ -581,18 +574,21 @@ __command_graph_node_to_empty_command(
     if (node->type != cgir::COMMAND_GRAPH_NODE_TYPE_EMPTY)
         return ;
 
-    driver_t * driver = NULL;
-    cgir::command_graph_node_t * first = NULL;
+    command_graph_node_t * first = NULL;
     for (cgir::command_graph_node_t * n : neighbors)
     {
-        driver_t * d = __command_graph_node_orderable(runtime, (command_graph_node_t *) n);
-        if (all && (d == NULL || (driver && d != driver)))
-            return ;
-        if (d && first == NULL)
+        command_graph_node_t * neighbor = (command_graph_node_t *) n;
+        if (!__command_graph_node_orderable(runtime, neighbor))
         {
-            driver = d;
-            first  = n;
+            if (all)
+                return ;
+            continue ;
         }
+
+        if (first == NULL)
+            first = neighbor;
+        else if (all && __command_graph_node_driver(runtime, neighbor) != __command_graph_node_driver(runtime, first))
+            return ;
     }
     if (first == NULL)
         return ;
@@ -649,7 +645,6 @@ command_graph_ordering_setup(
         if (nwaits == 0)
             return ;
 
-        driver_t * driver = __command_graph_node_orderable(runtime, node);
         command_t * command = (command_t *) node->command;
         command->order.waits  = next;
         command->order.nwaits = 0;
@@ -657,7 +652,7 @@ command_graph_ordering_setup(
 
         for (cgir::command_graph_node_t * p : node->predecessors)
         {
-            if (!__command_graph_edge_orderable(runtime, driver, p))
+            if (!__command_graph_edge_orderable(runtime, node, p))
                 continue ;
 
             command_graph_node_t * pred = (command_graph_node_t *) p;
@@ -821,6 +816,16 @@ XKRT_DRIVER_ENTRYPOINT(command_execute)(
     XKRT_DRIVER_ENTRYPOINT(command_graph_launch)(runtime, cg);
     XKRT_DRIVER_ENTRYPOINT(command_graph_wait)(runtime, cg);
 
+    return 0;
+}
+
+/* return 1 if that command can be ordered by the device: none, host
+ * commands are run by threads, there are no device events to order them */
+static int
+XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
+    cgir::command_type_t type
+) {
+    (void) type;
     return 0;
 }
 
@@ -1226,6 +1231,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(command_queue_wait);
     REGISTER(command_queue_wait_all);
     REGISTER(command_execute);
+    REGISTER(command_can_be_device_ordered);
 
     REGISTER(device_commit);
     REGISTER(device_cpuset);

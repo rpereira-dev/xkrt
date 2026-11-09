@@ -152,7 +152,7 @@ typedef struct  conf_s
      * predecessors, on devices of the same driver, are launched, the devices
      * ordering them through events, instead of when the host sees them
      * complete (see command_t::order). Needs driver support
-     * (driver_t::device_ordering). */
+     * (driver_t::f_command_can_be_device_ordered). */
     bool replay_device_ordering;
 
     /* to warmup threads/devices on init (touch memory pages, allocate device memory...) */

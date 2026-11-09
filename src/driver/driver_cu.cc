@@ -2189,7 +2189,7 @@ XKRT_DRIVER_ENTRYPOINT(command_execute)(
 
 int
 XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
-    command_type_t type
+    cgir::command_type_t type
 ) {
     switch (type)
     {

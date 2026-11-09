@@ -355,6 +355,17 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_suggest)(
     }
 }
 
+/* return 1 if that command can be ordered by the device: none, as
+ * command_queue_launch does not honour command_t::order yet (wait on the
+ * device for the predecessors' events, record the command's own event) */
+static int
+XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
+    cgir::command_type_t type
+) {
+    (void) type;
+    return 0;
+}
+
 static int
 XKRT_DRIVER_ENTRYPOINT(command_queue_launch)(
     device_driver_id_t device_driver_id,
@@ -740,6 +751,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(command_queue_progress);
     REGISTER(command_queue_wait_all);
     REGISTER(command_queue_wait);
+    REGISTER(command_can_be_device_ordered);
 
     # if 0
     REGISTER(module_load);

@@ -778,6 +778,16 @@ XKRT_DRIVER_ENTRYPOINT(memory_unregister)(
     return 0;
 }
 
+/* return 1 if that command can be ordered by the device: none, the
+ * driver launches no commands yet */
+static int
+XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
+    cgir::command_type_t type
+) {
+    (void) type;
+    return 0;
+}
+
 //////////////////////////
 // Routine registration //
 //////////////////////////
@@ -818,6 +828,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(command_queue_suggest);
     REGISTER(command_queue_create);
     REGISTER(command_queue_delete);
+    REGISTER(command_can_be_device_ordered);
 
     # undef REGISTER
 

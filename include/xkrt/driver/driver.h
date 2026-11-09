@@ -238,7 +238,7 @@ typedef struct  driver_t
     int (*f_command_queue_launch)(device_driver_id_t device_driver_id, command_queue_t * queue, command_t * cmd, xkrt_command_queue_list_counter_t idx);
 
     /* return 1 if that command can be ordered by the device */
-   int (*f_command_can_be_device_ordered)(command_type_t type);
+    int (*f_command_can_be_device_ordered)(cgir::command_type_t type);
 
     /* progress command */
     int (*f_command_queue_progress)(command_queue_t * queue);
