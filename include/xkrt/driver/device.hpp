@@ -69,6 +69,25 @@ typedef enum    device_state_t : uint8_t
 
 }               device_state_t;
 
+/* Storage of one progression thread of a device. Allocated by that thread
+ * when it initializes (driver_t::device_offloader_init_thread), in a block of
+ * its own: cache-line aligned and padded, so that no other thread's data
+ * shares its cache lines. */
+typedef struct  device_tls_t
+{
+    /* next queue to use for submitting a command, per type (round robin) */
+    std::atomic<int> next_queue[XKRT_QUEUE_TYPE_ALL];
+
+    /* all the thread's queues, in type order: device_t::count[t] of each
+     * type t, so that queues[t + 1] == queues[t] + count[t] */
+    command_queue_t ** all_queues;
+    int nqueues;
+
+    /* the thread's queues of each type, within 'all_queues' */
+    command_queue_t ** queues[XKRT_QUEUE_TYPE_ALL];
+
+}               device_tls_t;
+
 /* Memory info of a device */
 typedef struct  device_memory_info_t
 {
@@ -188,11 +207,8 @@ typedef struct  device_t
     /* next thread to use for offloading a command */
     std::atomic<int> next_thread;
 
-    /* next queue to use for the given thread and type */
-    std::atomic<int> next_queue[XKRT_MAX_THREADS_PER_DEVICE][XKRT_QUEUE_TYPE_ALL];
-
-    /* basic queue */
-    command_queue_t ** queues[XKRT_MAX_THREADS_PER_DEVICE][XKRT_QUEUE_TYPE_ALL];
+    /* storage of each progression thread (NULL until it initializes) */
+    device_tls_t * tls[XKRT_MAX_THREADS_PER_DEVICE];
 
     /* progress pending commands in every queues */
     int offloader_wait_random_command(int tid);

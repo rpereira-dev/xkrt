@@ -95,6 +95,7 @@ command_queue_init(
     /* the queue is malloc'd (no constructor ran), so construct in place the
      * atomic reservation cursor and the command pool */
     new (&queue->w) std::atomic<uint64_t>(0);
+    new (&queue->priority) std::atomic<uint64_t>(0);
     queue->s = 0;
     queue->r = 0;
 
@@ -155,6 +156,13 @@ command_queue_t::commit(command_t * cmd)
             {
                 e->cmd       = cmd;
                 e->completed = false;
+
+                /* raise the queue's priority (before publishing: the owner
+                 * sees it no later than the command) */
+                uint64_t prio = this->priority.load(std::memory_order_relaxed);
+                while (cmd->priority > prio && !this->priority.compare_exchange_weak(prio, cmd->priority, std::memory_order_relaxed))
+                    ;
+
                 e->seq.store(pos + 1, std::memory_order_release); /* publish */
 
                 XKRT_STATS_INCR(this->stats.commands[cmd->type].commited, 1);

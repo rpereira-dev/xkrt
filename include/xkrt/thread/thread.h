@@ -50,6 +50,7 @@
 
 #  include <pthread.h>
 #  include <atomic>
+#  include <chrono>
 #  include <random>
 
 #  include <linux/futex.h>      /* Definition of FUTEX_* constants */
@@ -232,16 +233,28 @@ struct alignas(xkrt_pagesize) thread_t
     public:
 
 
-        /* pause the thread until 'test' returns false */
+        /* pause the thread until 'test' returns false: poll it for `spin_ns`
+         * nanoseconds (at least 16 times), then sleep until woken up */
         template<typename Func>
         inline void
-        pause(Func && test)
+        pause(Func && test, uint64_t spin_ns = 0)
         {
             // poll a few time before actually taking the lock
             for (int i = 0 ; i < 16 ; ++i)
             {
                 if (!test())
                     return ;
+            }
+
+            // then keep polling for the spin time (XKRT_PROGRESS_THREAD_SPIN_TIME)
+            if (spin_ns)
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+                const auto dt = std::chrono::nanoseconds(spin_ns);
+                do {
+                    if (!test())
+                        return ;
+                } while (std::chrono::steady_clock::now() - t0 < dt);
             }
 
             pthread_mutex_lock(&this->sleep.lock);

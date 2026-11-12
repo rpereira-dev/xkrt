@@ -263,7 +263,8 @@ runtime_t::command_graph_from_task_dependency_graph(
                     else
                         LOGGER_FATAL("Driver `%s` does not support `f_device_get_target` to get target triple", driver ? driver->get_name() : "?");
 
-                    /* Pin the occupancy before the `jit` pass may replace the code. */
+                    /* Record the occupancy before the `jit` pass may replace the
+                     * code, which then declares it to the device assembler */
                     if (driver && driver->f_prog_max_blocks_per_sm &&
                         rec.command.prog.launcher.variadic.fn != NULL &&
                         rec.command.prog.block.x != 0)
@@ -272,7 +273,7 @@ runtime_t::command_graph_from_task_dependency_graph(
                             cmd_device->driver_id,
                             (void *) rec.command.prog.launcher.variadic.fn,
                             rec.command.prog.block.x * rec.command.prog.block.y * rec.command.prog.block.z,
-                            0
+                            rec.command.prog.dyn_shmem
                         );
 
                         /* How many blocks of this program the device runs at once. */

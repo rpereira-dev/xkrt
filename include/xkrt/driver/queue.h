@@ -165,6 +165,13 @@ struct command_queue_t
 
     uint8_t _pad1[hardware_destructive_interference_size];
 
+    /* highest command_t::priority committed since the owning thread last took
+     * it (see driver_t::device_offloader_launch). Raised by producers only
+     * when a command exceeds it: 0 and never written without priorities. */
+    std::atomic<uint64_t> priority;
+
+    uint8_t _pad3[hardware_destructive_interference_size];
+
     /* consumer cursors (owning thread only): launch boundary 's', reclaim 'r' */
     uint64_t s;
     uint64_t r;

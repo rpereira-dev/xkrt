@@ -48,6 +48,7 @@
 # include <xkrt/thread/thread.h>
 
 # include <cassert>
+# include <cstdlib>
 # include <cstring>
 # include <cerrno>
 # include <climits>
@@ -505,9 +506,11 @@ driver_t::device_offloader_init(device_t * device)
 {
     assert(device->driver_type == this->type);
 
-    /* next queue to use (round robin) */
+    /* next thread to use (round robin) */
     device->next_thread = 0;
-    memset(device->next_queue, 0, sizeof(device->next_queue));
+
+    /* each thread allocates its own storage (device_offloader_init_thread) */
+    memset(device->tls, 0, sizeof(device->tls));
 
     /* count total number of queue */
     device->nqueues_per_thread = 0;
@@ -525,19 +528,31 @@ driver_t::device_offloader_init_thread(
     int tid
 ) {
     assert(device->driver_type == this->type);
-    if (device->nqueues_per_thread == 0)
-        return ;
+    assert(tid >= 0 && tid < XKRT_MAX_THREADS_PER_DEVICE);
+    assert(device->tls[tid] == NULL);
 
-    /* allocate queues array */
-    assert(device->nqueues_per_thread);
-    command_queue_t ** all_queues = (command_queue_t **) malloc(sizeof(command_queue_t *) * device->nqueues_per_thread);
-    assert(all_queues);
+    /* the thread's storage, in one block of whole cache lines: the
+     * device_tls_t, then its queues. Allocated and first touched by the
+     * thread itself, so it lands on its NUMA node. */
+    const size_t n = (size_t) device->nqueues_per_thread;
+    const size_t L = hardware_destructive_interference_size;
+    size_t size = sizeof(device_tls_t) + n * sizeof(command_queue_t *);
+    size = (size + L - 1) / L * L;
+    void * block = NULL;
+    if (posix_memalign(&block, L, size))
+        LOGGER_FATAL("Could not allocate the storage of a device thread");
+    memset(block, 0, size);
+
+    device_tls_t * tls = (device_tls_t *) block;
+    for (int qtype = 0 ; qtype < XKRT_QUEUE_TYPE_ALL ; ++qtype)
+        new (&tls->next_queue[qtype]) std::atomic<int>(0);
+    command_queue_t ** all_queues = (command_queue_t **) (tls + 1);
 
     /* retrieve queue offset per type */
     uint16_t i = 0;
     for (int qtype = 0 ; qtype < XKRT_QUEUE_TYPE_ALL ; ++qtype)
     {
-        device->queues[tid][qtype] = all_queues + i;
+        tls->queues[qtype] = all_queues + i;
         for (int j = 0 ; j < device->count[qtype] ; ++j, ++i)
         {
             // create a new queue
@@ -550,11 +565,35 @@ driver_t::device_offloader_init_thread(
         }
     }
     assert(i <= device->nqueues_per_thread);
+    tls->all_queues = all_queues;
+    tls->nqueues    = i;
+
+    /* published to the other threads by the device's init barrier */
+    device->tls[tid] = tls;
 }
 
-/** launch commited (non-yet-launched) commands on the given device */
+void
+driver_t::device_offloader_deinit_thread(
+    device_t * device,
+    int tid
+) {
+    assert(device->driver_type == this->type);
+    device_tls_t * tls = device->tls[tid];
+    if (tls == NULL)
+        return ;
+
+    if (this->f_command_queue_delete)
+        for (int i = 0 ; i < tls->nqueues ; ++i)
+            this->f_command_queue_delete(device, tls->all_queues[i]);
+
+    device->tls[tid] = NULL;
+    free(tls);
+}
+
+/** launch the head of the queue: its oldest committed, non-yet-launched
+ * command, if any. Return 1 if it is now pending completion, else 0 */
 static inline int
-driver_device_command_queue_launch_ready(
+driver_device_command_queue_launch_head(
     driver_t * driver,
     device_t * device,
     command_queue_t * queue
@@ -564,7 +603,7 @@ driver_device_command_queue_launch_ready(
     int r = 0;
     xkrt_command_queue_list_counter_t p;
     command_t * cmd;
-    while ((cmd = queue->ready_peek(&p)) != NULL)
+    if ((cmd = queue->ready_peek(&p)) != NULL)
     {
         LOGGER_DEBUG(
             "Decoding command `%s` on queue %p of type `%s` - slot=%u",
@@ -670,9 +709,6 @@ driver_device_command_queue_launch_ready(
             queue->ready_commit_pending();
             ++r;
         }
-
-        /* continue */
-        LOGGER_DEBUG("(loop) has_ready = %d, pending_empty = %d", queue->has_ready(), queue->pending_empty());
     }
 
     LOGGER_DEBUG("has_ready = %d, pending_empty = %d",
@@ -689,23 +725,53 @@ driver_t::device_offloader_launch(
 ) {
     int r = 0;
 
-    unsigned int bgn = (qtype == XKRT_QUEUE_TYPE_ALL) ?                   0 : qtype;
-    unsigned int end = (qtype == XKRT_QUEUE_TYPE_ALL) ? XKRT_QUEUE_TYPE_ALL : qtype + 1;
+    /* Launch order: first the head of the queue of highest priority -- the
+     * highest command_t::priority (cgir `critical-path` pass: the longest
+     * chain behind the command) committed to it since the last call -- then
+     * round-robin over the queues from the first, one command of each per
+     * round, until none has a ready command.
+     *
+     * Commands are assigned to the queues round-robin too
+     * (device_t::offloader_queue_next), so launching in queue order launches
+     * them about in submission order: for a device-ordered replay, where a
+     * launch releases successors, about breadth-first. Reordering the
+     * queues, or draining one, would launch deep commands before shallower
+     * ones they wait for, on in-order streams, blocking the commands queued
+     * behind them. */
+    device_tls_t * tls = device->tls[tid];
+    assert(tls);
+    const bool all = (qtype == XKRT_QUEUE_TYPE_ALL);
+    command_queue_t ** queues = all ? tls->all_queues : tls->queues[qtype];
+    const int n               = all ? tls->nqueues    : device->count[qtype];
+
+    int first = 0;
+    uint64_t first_priority = 0;
+    for (int k = 0 ; k < n ; ++k)
+    {
+        std::atomic<uint64_t> & priority = queues[k]->priority;
+        if (priority.load(std::memory_order_relaxed) == 0)
+            continue ;
+        const uint64_t p = priority.exchange(0, std::memory_order_relaxed);
+        if (p > first_priority)
+        {
+            first = k;
+            first_priority = p;
+        }
+    }
+
+    if (first_priority)
+        r += driver_device_command_queue_launch_head(this, device, queues[first]);
+
     for (bool any = true ; any ; )
     {
         any = false;
-        for (unsigned int s = bgn ; s < end ; ++s)
+        for (int k = 0 ; k < n ; ++k)
         {
-            for (int i = 0 ; i < device->count[s] ; ++i)
-            {
-                command_queue_t * queue = device->queues[tid][s][i];
-                assert(queue);
-
-                if (!queue->has_ready())
-                    continue ;
-                r += driver_device_command_queue_launch_ready(this, device, queue);
-                any = true;
-            }
+            command_queue_t * queue = queues[k];
+            if (!queue->has_ready())
+                continue ;
+            r += driver_device_command_queue_launch_head(this, device, queue);
+            any = true;
         }
     }
 
@@ -726,7 +792,7 @@ driver_t::device_offloader_progress(
     {
         for (int i = 0 ; i < device->count[s] ; ++i)
         {
-            command_queue_t * queue = device->queues[tid][s][i];
+            command_queue_t * queue = device->tls[tid]->queues[s][i];
             assert(queue);
 
             if (queue->pending_empty())
@@ -773,7 +839,7 @@ driver_t::device_offloader_wait_random_command(
         {
             unsigned int i = (rqueue + iqueue) % device->count[s];
 
-            queue = device->queues[tid][s][i];
+            queue = device->tls[tid]->queues[s][i];
             assert(queue);
 
             // if the queue has pending commands

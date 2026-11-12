@@ -121,7 +121,7 @@ device_thread_main_loop(
         if (runtime->conf.enable_busy_polling)
             test();
         else
-            thread->pause(test);
+            thread->pause(test, runtime->conf.progress_thread_spin_time_ns);
 
         // if the runtime must stop, break
         if (device->state != XKRT_DEVICE_STATE_COMMIT)
@@ -227,11 +227,8 @@ device_thread_main(
     int err = device_thread_main_loop(runtime, device, thread);
     assert((err==0) || (err==EINTR));
 
-    // delete queues
-    if (driver->f_command_queue_delete)
-        for (uint8_t j = 0 ; j < XKRT_QUEUE_TYPE_ALL ; ++j)
-            for (int k = 0 ; k < device->count[j] ; ++k)
-                driver->f_command_queue_delete(device, device->queues[thread->tid][j][k]);
+    // delete queues and the thread's storage
+    driver->device_offloader_deinit_thread(device, thread->tid);
 
     return NULL;
 }

@@ -205,7 +205,7 @@ stats_device_gather(
         {
             for (int queue_id = 0 ; queue_id < device->count[stype] ; ++queue_id)
             {
-                command_queue_t * queue = device->queues[device_tid][stype][queue_id];
+                command_queue_t * queue = device->tls[device_tid]->queues[stype][queue_id];
                 for (int cmd_type = 0 ; cmd_type < cgir::COMMAND_TYPE_MAX ; ++cmd_type)
                 {
                     stats->commands[cmd_type].commited += queue->stats.commands[cmd_type].commited.load();

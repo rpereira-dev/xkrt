@@ -143,12 +143,10 @@ typedef struct  driver_t
      * `block_threads` threads and `dyn_smem` bytes of dynamic shared memory the
      * device can co-schedule per SM. Returns 0 when unknown.
      *
-     * Used to keep a program's occupancy stable across a code substitution: the
-     * `jit` pass replaces a kernel's code, which changes its register footprint
-     * and hence how many blocks the device co-schedules -- a silent change of
-     * launch behaviour that can dominate runtime for cache-sensitive kernels.
-     * See command_prog_t::blocks_per_sm. Optional (NULL => no occupancy
-     * management on this driver). */
+     * Recorded as command_prog_t::blocks_per_sm before the `jit` pass replaces
+     * a kernel's code, which declares it to the device assembler so the new
+     * code gets the register budget of that occupancy. Optional (NULL => no
+     * occupancy declared on this driver). */
     unsigned int (*f_prog_max_blocks_per_sm)(device_driver_id_t device_driver_id, void * fn, unsigned int block_threads, size_t dyn_smem);
 
     /* Number of compute units (SMs) on the device, or 0 when unknown.
@@ -294,6 +292,7 @@ typedef struct  driver_t
     /* device */
     void device_offloader_init(device_t * device);
     void device_offloader_init_thread(device_t * device, int tid);
+    void device_offloader_deinit_thread(device_t * device, int tid);
     int  device_offloader_wait_random_command(device_t * device, int tid);
 
     /* launch ready commands dispatching them in queues of the given type */

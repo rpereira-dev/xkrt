@@ -134,7 +134,7 @@ device_t::offloader_queues_are_empty(
     {
         for (int i = 0 ; i < this->count[s] ; ++i)
         {
-            const command_queue_t * queue = this->queues[tid][s][i];
+            const command_queue_t * queue = this->tls[tid]->queues[s][i];
             if (*ready == false && queue->has_ready())
                 *ready = true;
             if (*pending == false && !queue->pending_empty())
@@ -157,11 +157,11 @@ device_t::offloader_queue_next(
     // round robin on queues for the queues of the given type on the choosen thread
     int count = this->count[qtype];
     assert(count);
-    int snext = this->next_queue[next_thread][qtype].fetch_add(1, std::memory_order_relaxed) % count;
+    int snext = this->tls[next_thread]->next_queue[qtype].fetch_add(1, std::memory_order_relaxed) % count;
 
     // save thread/queue
     *pthread = this->team->get_thread(next_thread);
-    *pqueue  = this->queues[next_thread][qtype][snext];
+    *pqueue  = this->tls[next_thread]->queues[qtype][snext];
 }
 
 ////////////////////////

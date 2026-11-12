@@ -365,10 +365,8 @@ XKRT_DRIVER_ENTRYPOINT(device_init)(device_driver_id_t device_driver_id)
     snprintf(device->cu.prop.arch, sizeof(device->cu.prop.arch), "sm_%d%d",
              device->cu.prop.cc_major, device->cu.prop.cc_minor);
 
-    /* SM count and register file size: the unit and the currency of the
-     * blocks-per-SM occupancy targets (see cu_prog_prepare) */
+    /* SM count (see command_prog_t::max_coresident_blocks) */
     CU_SAFE_CALL(cuDeviceGetAttribute(&device->cu.prop.nsm, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device->cu.device));
-    CU_SAFE_CALL(cuDeviceGetAttribute(&device->cu.prop.regs_per_sm, CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR, device->cu.device));
 }
 
 /* Device LLVM code-generation target (see driver_t::f_device_get_target). The
@@ -676,39 +674,40 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_suggest)(
 
     switch (qtype)
     {
+        /* Kernels of small grids (a tile each) only fill the device when many
+         * run at once, and each kernel queue is one in-order stream: with 4,
+         * 64 tiles of 2 blocks ran 8x slower than on libomptarget's ~64
+         * streams (heat-3d 128, GH200). */
         case (XKRT_QUEUE_TYPE_KERN):
-            return 16;
+            return 64;
         default:
-            return 8;
+            return 4;
     }
 }
 
-/* Modules already loaded from PTX, keyed by (device, PTX text, register cap).
+/* Modules already loaded from PTX, keyed by (device, PTX text).
  * cgir's jit pass gives every command node its own copy of the emitted PTX, so a
  * graph typically holds many nodes whose PTX is byte-identical (the same
  * construct instantiated over different tiles). Without this map each of them
  * would pay its own cuModuleLoadDataEx -- i.e. its own PTX->SASS compile,
  * several ms each -- and leave its own copy of the code resident on the device.
- * The register cap is part of the key because the same PTX compiled under a
- * different cap is different code (see cu_prog_raise_occupancy). Never evicted:
+ * Never evicted:
  * modules are kept for the process lifetime (as the host JIT does). */
 static spinlock_t cu_ptx_modules_lock;
-static std::map<std::tuple<device_driver_id_t, std::string, unsigned int>, CUmodule> cu_ptx_modules;
+static std::map<std::pair<device_driver_id_t, std::string>, CUmodule> cu_ptx_modules;
 
-/* Compile `ptx` for this device with at most `maxregs` registers per thread (0 =
- * let ptxas choose) and resolve `sym` in it. Modules are cached; NULL on
- * failure to resolve. Requires the device context to be current. */
+/* Compile `ptx` for this device and resolve `sym` in it. Modules are cached;
+ * NULL on failure to resolve. Requires the device context to be current. */
 static CUfunction
 cu_ptx_get_function(
     device_driver_id_t device_driver_id,
     const std::string & ptx,
-    const char * sym,
-    unsigned int maxregs
+    const char * sym
 ) {
     SPINLOCK_LOCK(cu_ptx_modules_lock);
 
     CUmodule mod = NULL;
-    const auto key = std::make_tuple(device_driver_id, ptx, maxregs);
+    const auto key = std::make_pair(device_driver_id, ptx);
     auto it = cu_ptx_modules.find(key);
     if (it != cu_ptx_modules.end())
     {
@@ -722,17 +721,15 @@ cu_ptx_get_function(
          * an opaque CUDA_ERROR_INVALID_PTX (218). */
         char jit_info[8192]; jit_info[0] = '\0';
         char jit_err [8192]; jit_err [0] = '\0';
-        CUjit_option jit_opts[5] = {
+        CUjit_option jit_opts[4] = {
             CU_JIT_INFO_LOG_BUFFER,  CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
             CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
-            CU_JIT_MAX_REGISTERS,
         };
-        void * jit_optvals[5] = {
+        void * jit_optvals[4] = {
             (void *) jit_info, (void *) (uintptr_t) sizeof(jit_info),
             (void *) jit_err,  (void *) (uintptr_t) sizeof(jit_err),
-            (void *) (uintptr_t) maxregs,
         };
-        const unsigned int nopts = maxregs ? 5 : 4;
+        const unsigned int nopts = 4;
 
         CUresult lres = cuModuleLoadDataEx(&mod, ptx.c_str(), nopts, jit_opts, jit_optvals);
         if (lres != CUDA_SUCCESS)
@@ -753,213 +750,62 @@ cu_ptx_get_function(
     return fn;
 }
 
-/* Blocks per SM the device would co-schedule for `fn` with `threads` threads and
- * `dyn` bytes of dynamic shared memory. 0 if the query fails. */
-static inline int
-cu_occupancy(CUfunction fn, unsigned int threads, size_t dyn)
-{
-    int blocks = 0;
-    if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, fn, (int) threads, dyn) != CUDA_SUCCESS)
-        return 0;
-    return (blocks > 0) ? blocks : 0;
-}
-
-/* Written into command_prog_t::blocks_per_sm once the occupancy contract has been
- * applied to a command, so the once-per-command work below is not redone on every
- * launch. That field is documented as a request the driver consumes, so
- * overwriting it is allowed. */
-static constexpr unsigned int CU_PROG_OCCUPANCY_APPLIED = ~0u;
-
-/* How far a rewritten program's occupancy may drift from the recorded one before
- * the driver does anything about it, as a ratio in halves: 3/2, i.e. enforce only
- * past a factor of 1.5 either way.
- *
- * A tolerance is not a concession, it is what makes the guard correct. Every lever
- * the driver has is coarse -- the carveout is rounded to the device's own buckets,
- * a register cap moves residency in whole blocks -- so demanding an exact match
- * routinely means overshooting it. Measured on Krylov CG: a reduction kernel came
- * out at 12 blocks/SM against 10 recorded, and the nearest carveout that satisfied
- * "at most 10" gave 6. Cutting residency 40% to correct a 20% drift cost 35% of
- * that kernel's runtime -- the guard did more damage than the drift it existed to
- * prevent.
- *
- * The ratio is chosen against the regression that motivated the guard, which was
- * roughly 7 -> 16 blocks/SM (2.3x) and still lands well outside it. It can afford
- * to be generous because the driver is no longer the primary mechanism: cgir now
- * declares the target to the assembler (`.minnctapersm`, see
- * command_prog_t::blocks_per_sm), so the code arrives already sized for it and the
- * driver only has to catch what codegen could not. */
-static constexpr unsigned int CU_PROG_OCCUPANCY_TOLERANCE_NUM = 3;
-static constexpr unsigned int CU_PROG_OCCUPANCY_TOLERANCE_DEN = 2;
-
-/* Whether `now` is far enough above / below `target` to be worth acting on.
- * Written as products so the comparison stays in integers and never divides by a
- * zero target (callers guarantee target > 0, but the form is robust anyway). */
-static inline bool
-cu_prog_occupancy_far_above(unsigned int now, unsigned int target)
-{
-    return (uint64_t) now * CU_PROG_OCCUPANCY_TOLERANCE_DEN >
-           (uint64_t) target * CU_PROG_OCCUPANCY_TOLERANCE_NUM;
-}
-
-static inline bool
-cu_prog_occupancy_far_below(unsigned int now, unsigned int target)
-{
-    return (uint64_t) now * CU_PROG_OCCUPANCY_TOLERANCE_NUM <
-           (uint64_t) target * CU_PROG_OCCUPANCY_TOLERANCE_DEN;
-}
-
-/* Bring a rewritten program's occupancy back down to `target`.
- *
- * Rewriting a program's code changes the per-block resources it uses, and those
- * decide how many blocks the hardware co-schedules per SM -- so a pass that
- * recompiles or fuses programs silently changes a launch property nobody asked
- * it to change. That is not neutral: a program whose speed rests on cache reuse
- * slows down when more of its blocks run at once and compete for the same cache.
- *
- * The lever has to be a resource the hardware accounts *per block*, so that the
- * residency it frees cannot simply be taken by another block. Shrinking the grid
- * does not qualify and does not work -- the blocks of a concurrently running
- * program take the freed slots. Two that do, cheapest first:
- *
- *   1. the L1/shared-memory carveout. Shared-memory capacity bounds residency
- *      (every resident block costs at least the driver's per-block reservation),
- *      and a smaller carveout leaves *more* L1 -- which is what a program that
- *      used to be co-scheduled sparsely tends to want. Free, so try it first.
- *   2. dynamic shared memory as ballast, on top of whatever the program itself
- *      requires. Always sufficient, but it spends the capacity L1 shares on most
- *      devices, so it is the fallback.
- *
- * The carveout is a property of the CUfunction, which commands running the same
- * code share (see the module cache above); they also share the recorded target,
- * being instances of the same program, so the last writer agrees with the others.
- * The ballast is per-command.
- *
- * `required` is the dynamic shared memory the program asks for in its own right;
- * the returned amount is never below it. */
-static unsigned int
-cu_prog_lower_occupancy(CUfunction fn, unsigned int threads, unsigned int target,
-                        unsigned int required, const char * name)
-{
-    const int now = cu_occupancy(fn, threads, required);
-
-    /* The carveout this function was handed. Both scans below move it, so every
-     * path that decides against intervening has to put it back: the L1/shared
-     * split is an observable launch property, and silently changing it on a
-     * program we chose not to touch is precisely the class of accident this guard
-     * exists to prevent. CU_SHAREDMEM_CARVEOUT_DEFAULT (-1) is the "no preference"
-     * value and a legal thing to set back. */
-    int entry_pct = -1;
-    if (cuFuncGetAttribute(&entry_pct, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
-                           fn) != CUDA_SUCCESS)
-        entry_pct = -1;
-
-    /* 1. Carveout. Residency is monotone non-decreasing in the carveout, so scan
-     * upwards and keep the setting with the highest residency that still respects
-     * the target; among equal residencies the smallest carveout wins, since it
-     * leaves the most L1. The percentage is a hint the driver rounds to its own
-     * buckets, hence a coarse scan rather than a binary search.
-     *
-     * Those buckets are why "still respects the target" is not enough on its own:
-     * the reachable residencies can step straight over it (10 wanted, 6 and 14
-     * offered), and taking the one below trades a small excess for a large
-     * deficit -- measured at 35% of a reduction kernel's runtime. A candidate that
-     * undershoots by more than the tolerance is therefore refused, and the scan
-     * also notes the cheapest carveout that stays *above* the target, which is the
-     * right base for the finer lever below. */
-    int best_pct = -1, best_blocks = 0;   /* closest at or below target */
-    int base_pct = -1;                    /* cheapest still above it */
-    for (int pct = 0 ; pct <= 100 ; pct += 5)
-    {
-        if (cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, pct) != CUDA_SUCCESS)
-            break ;
-        const int blocks = cu_occupancy(fn, threads, required);
-        if (blocks == 0)
-            continue ;
-        if ((unsigned int) blocks > target)
-        {
-            if (base_pct < 0)
-                base_pct = pct;
-            continue ;
-        }
-        if (blocks > best_blocks)
-        {
-            best_blocks = blocks;
-            best_pct    = pct;
-        }
-    }
-    if (best_pct >= 0 && !cu_prog_occupancy_far_below((unsigned int) best_blocks, target))
-    {
-        cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, best_pct);
-        LOGGER_INFO("prog `%s`: rewritten code is %d blocks/SM vs %u recorded; "
-                    "a %d%% shared-memory carveout brings it back to %d",
-                    name, now, target, best_pct, best_blocks);
-        return required;
-    }
-
-    /* 2. Ballast. Residency is monotone non-increasing in the dynamic shared
-     * memory, so binary-search the smallest amount that meets the target, i.e. the
-     * least L1 given up. Stay under the 48KiB that needs no opt-in.
-     *
-     * Start from the cheapest carveout that still leaves headroom above the
-     * target. Starting from one already below it would bake in the very undershoot
-     * step 1 just refused, and the byte-granular search would then dutifully add
-     * nothing while residency sat far too low. When no carveout leaves headroom,
-     * no combination of the two levers can land near the target and the honest
-     * answer is to leave the program alone. */
-    if (base_pct < 0)
-    {
-        cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, entry_pct);
-        LOGGER_WARN("prog `%s`: rewritten code is %d blocks/SM vs %u recorded and no "
-                    "per-block resource brings it near it; launching as-is",
-                    name, now, target);
-        return required;
-    }
-    cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, base_pct);
-
-    /* Three outcomes per probe, not two: past the shared-memory capacity the
-     * occupancy query reports 0 blocks, which means `mid` is too much and the
-     * search has to go *down*. Reading that as "not enough ballast yet" and going
-     * up -- as this did -- walks the search into configurations that fit even
-     * less, ends with nothing found, and then reports success. */
-    size_t lo = (size_t) required + 1, hi = 48u * 1024u, found = 0;
-    while (lo <= hi)
-    {
-        const size_t mid = lo + (hi - lo) / 2;   /* >= lo >= 1, so mid - 1 is safe */
-        const int blocks = cu_occupancy(fn, threads, mid);
-        if (blocks == 0)                            /* exceeds shared capacity */
-            hi = mid - 1;
-        else if ((unsigned int) blocks <= target)   /* enough; try less */
-        {
-            found = mid;
-            hi    = mid - 1;
-        }
-        else                                        /* not enough yet */
-            lo = mid + 1;
-    }
-    if (found == 0)
-    {
-        cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, entry_pct);
-        LOGGER_WARN("prog `%s`: rewritten code is %d blocks/SM vs %u recorded and no "
-                    "per-block resource brings it back; launching as-is",
-                    name, now, target);
-        return required;
-    }
-    LOGGER_INFO("prog `%s`: rewritten code is %d blocks/SM vs %u recorded; a %d%% "
-                "carveout plus %zu bytes of shared-memory ballast bring it back to %d",
-                name, now, target, base_pct, found, cu_occupancy(fn, threads, found));
-    return (unsigned int) found;
-}
-
 /* Resolve a JIT'd device kernel's handle. It arrives as PTX with its launcher fn
  * unresolved (cgir's jit pass emits PTX; the driver compiles it): load the module
  * (the CUDA driver JIT-compiles it to SASS) and resolve the entry
  * (source.symbol), caching the CUfunction in the launcher so replays reuse it. A
  * no-op for precompiled device kernels and non-PTX sources. */
+/* Grid barrier states of fused device programs (cgir::command_prog_t::
+ * grid_barrier_state): 2 x uint32 each, zero-initialized, one per program,
+ * carved from chunks allocated per context. A program never shares its state:
+ * two launches of the same fused code may run at once on different streams,
+ * and sharing one state would mix their arrivals and hang both. */
+static spinlock_t cu_grid_barrier_lock = SPINLOCK_INITIALIZER;
+static std::map<CUcontext, std::pair<CUdeviceptr, size_t>> cu_grid_barrier_pool; /* next, remaining */
+
+/* Give `prog` its grid barrier state, if it takes one and has none yet.
+ * Requires the device context to be current. */
+static void
+cu_prog_grid_barrier_state(cgir::command_prog_t & prog)
+{
+    if (prog.grid_barrier_state == NULL || *prog.grid_barrier_state != NULL)
+        return ;
+
+    constexpr size_t STATE = 2 * sizeof(uint32_t);
+    constexpr size_t CHUNK = 4096;
+
+    CUcontext ctx;
+    CU_SAFE_CALL(cuCtxGetCurrent(&ctx));
+
+    SPINLOCK_LOCK(cu_grid_barrier_lock);
+    auto & pool = cu_grid_barrier_pool[ctx];
+    if (pool.second == 0)
+    {
+        /* zeroed before any launch or graph node can use it: the barrier
+         * starts from zero and never needs a reset */
+        CUdeviceptr chunk;
+        CU_SAFE_CALL(cuMemAlloc(&chunk, CHUNK * STATE));
+        CU_SAFE_CALL(cuMemsetD32(chunk, 0, CHUNK * STATE / sizeof(uint32_t)));
+        CU_SAFE_CALL(cuCtxSynchronize());
+        pool = std::make_pair(chunk, CHUNK);
+    }
+    *prog.grid_barrier_state = reinterpret_cast<void *>(pool.first);
+    pool.first  += STATE;
+    pool.second -= 1;
+    SPINLOCK_UNLOCK(cu_grid_barrier_lock);
+}
+
 static void
 cu_prog_resolve(device_driver_id_t device_driver_id, cgir::command_t * command)
 {
     auto & prog = command->prog;
+
+    /* a fused kernel's barrier state, before its first launch or graph node */
+    if (prog.requires_coresident_grid && prog.grid_barrier_state && *prog.grid_barrier_state == NULL)
+    {
+        cu_set_context(device_driver_id);
+        cu_prog_grid_barrier_state(prog);
+    }
 
     if (prog.launcher.variadic.fn != NULL ||
         prog.source.type != cgir::COMMAND_PROG_SOURCE_TYPE_PTX ||
@@ -972,150 +818,9 @@ cu_prog_resolve(device_driver_id_t device_driver_id, cgir::command_t * command)
     const char * sym = prog.source.content.llvmir.symbol
         ? prog.source.content.llvmir.symbol : "__fused_wrapper";
 
-    CUfunction fn = cu_ptx_get_function(device_driver_id, ptx, sym, 0);
+    CUfunction fn = cu_ptx_get_function(device_driver_id, ptx, sym);
     assert(fn);
     prog.launcher.variadic.fn = reinterpret_cast<void (*)(void **)>(fn);
-}
-
-/* Raise a rewritten program's occupancy back up to `target`, by re-JITting its
- * PTX under a register cap. The mirror image of cu_prog_lower_occupancy: a
- * rewrite that makes a program *hungrier* (a fused kernel holding more live
- * values, say) starves the device of parallelism just as surely as one that
- * makes it leaner floods the cache.
- *
- * Only possible for a program we hold the source of -- there is nothing to
- * recompile in a precompiled kernel, and by construction its occupancy already
- * is the recorded one. Trading registers for occupancy backfires once the cap
- * forces spills, so the new code is accepted only if it actually gains blocks
- * and spills no more than the code it would replace. */
-static void
-cu_prog_raise_occupancy(device_driver_id_t device_driver_id, cgir::command_t * command,
-                        unsigned int threads, unsigned int target, int now, const char * name)
-{
-    auto & prog = command->prog;
-
-    if (prog.source.type != cgir::COMMAND_PROG_SOURCE_TYPE_PTX ||
-        prog.source.content.llvmir.raw == NULL)
-        return ;
-
-    const device_cu_t * device = device_cu_get(device_driver_id);
-    if (device == NULL || device->cu.prop.regs_per_sm <= 0)
-        return ;
-
-    /* registers per thread that leave room for `target` blocks on an SM */
-    const uint64_t slots = (uint64_t) target * (uint64_t) threads;
-    if (slots == 0)
-        return ;
-    uint64_t cap = (uint64_t) device->cu.prop.regs_per_sm / slots;
-    if (cap > 255)
-        cap = 255;
-    if (cap < 16)   /* below this ptxas has no realistic chance */
-        return ;
-
-    CUfunction fn = reinterpret_cast<CUfunction>(prog.launcher.variadic.fn);
-    int local_before = 0;
-    cuFuncGetAttribute(&local_before, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
-
-    const std::string ptx(static_cast<const char *>(prog.source.content.llvmir.raw));
-    const char * sym = prog.source.content.llvmir.symbol
-        ? prog.source.content.llvmir.symbol : "__fused_wrapper";
-    CUfunction capped = cu_ptx_get_function(device_driver_id, ptx, sym, (unsigned int) cap);
-    assert(capped);
-
-    int local_after = 0;
-    cuFuncGetAttribute(&local_after, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, capped);
-    const int gained = cu_occupancy(capped, threads, prog.dyn_shmem);
-
-    if (gained > now && local_after <= local_before)
-    {
-        prog.launcher.variadic.fn = reinterpret_cast<void (*)(void **)>(capped);
-        LOGGER_INFO("prog `%s`: rewritten code is %d blocks/SM vs %u recorded; "
-                    "recompiling under a %u-register cap brings it back to %d",
-                    name, now, target, (unsigned int) cap, gained);
-    }
-    else
-    {
-        LOGGER_INFO("prog `%s`: rewritten code is %d blocks/SM vs %u recorded; a "
-                    "%u-register cap would give %d blocks/SM and %d bytes of spill "
-                    "(vs %d), declining", name, now, target, (unsigned int) cap,
-                    gained, local_after, local_before);
-    }
-}
-
-/* Prepare a PROG command for launch: resolve its kernel handle, then hold it to
- * its recorded occupancy. Both are once-per-command; the second runs for
- * precompiled kernels too, where it is a no-op by construction (their occupancy
- * *is* the recorded one), which keeps one code path and lets
- * XKRT_PROG_BLOCKS_PER_SM override the target for any program.
- *
- * "Hold it to" means within a tolerance, not exactly -- see
- * CU_PROG_OCCUPANCY_TOLERANCE_NUM for why an exact reading of the contract makes
- * the guard harmful. */
-static void
-cu_prog_prepare(device_driver_id_t device_driver_id, cgir::command_t * command)
-{
-    auto & prog = command->prog;
-
-    cu_prog_resolve(device_driver_id, command);
-
-    if (prog.blocks_per_sm == CU_PROG_OCCUPANCY_APPLIED)
-        return ;
-
-    const device_cu_t * device = device_cu_get(device_driver_id);
-    const uint32_t policy = (device && device->inherited.conf)
-                          ? device->inherited.conf->prog_blocks_per_sm : 0;
-    const unsigned int target = policy ? (unsigned int) policy : prog.blocks_per_sm;
-    prog.blocks_per_sm = CU_PROG_OCCUPANCY_APPLIED;
-
-    const unsigned int threads = prog.block.x * prog.block.y * prog.block.z;
-    CUfunction fn = reinterpret_cast<CUfunction>(prog.launcher.variadic.fn);
-    if (target == 0 || threads == 0 || fn == NULL)
-        return ;
-
-    cu_set_context(device_driver_id);
-
-    /* The lowering decision must be made once per CUfunction, not once per
-     * command. Commands instantiated from the same construct share one CUfunction
-     * (see cu_ptx_modules), and cu_prog_lower_occupancy changes a property of
-     * that function -- its carveout -- before returning the per-command ballast.
-     * Re-measuring `now` for the next command therefore sees the carveout the
-     * first one left behind, which on its own often lands inside the tolerance
-     * band, so the guard stood down and launched it with no ballast at all.
-     * Measured on Krylov CG / A100: one launch in eight got 5 blocks/SM and the
-     * other seven 6, at the minimal shared-memory carveout, for a reduction
-     * kernel ~30% slower than its ahead-of-time twin. Remembering the outcome
-     * keyed by everything it depends on applies it to every sibling identically. */
-    using lower_key_t = std::tuple<CUfunction, unsigned int, unsigned int, unsigned int>;
-    static spinlock_t                            lower_lock = SPINLOCK_INITIALIZER;
-    static std::map<lower_key_t, unsigned int>   lower_memo;   /* -> dyn_shmem */
-    const lower_key_t lkey(fn, threads, prog.dyn_shmem, target);
-    {
-        SPINLOCK_LOCK(lower_lock);
-        auto it = lower_memo.find(lkey);
-        const bool hit = (it != lower_memo.end());
-        if (hit)
-            prog.dyn_shmem = it->second;
-        SPINLOCK_UNLOCK(lower_lock);
-        if (hit)
-            return ;
-    }
-
-    const int now = cu_occupancy(fn, threads, prog.dyn_shmem);
-    if (now == 0)
-        return ;
-
-    const char * name = prog.source.content.llvmir.symbol
-                      ? prog.source.content.llvmir.symbol : "?";
-
-    if (cu_prog_occupancy_far_above((unsigned int) now, target))
-    {
-        prog.dyn_shmem = cu_prog_lower_occupancy(fn, threads, target, prog.dyn_shmem, name);
-        SPINLOCK_LOCK(lower_lock);
-        lower_memo.emplace(lkey, prog.dyn_shmem);
-        SPINLOCK_UNLOCK(lower_lock);
-    }
-    else if (cu_prog_occupancy_far_below((unsigned int) now, target))
-        cu_prog_raise_occupancy(device_driver_id, command, threads, target, now, name);
 }
 
 /*****************************************************************************
@@ -1582,9 +1287,9 @@ XKRT_DRIVER_ENTRYPOINT(command_pack_init)(
                     {
                         CUDA_KERNEL_NODE_PARAMS params;
                         memset(&params, 0, sizeof(params));
-                        /* resolve the kernel handle (JIT'd kernels arrive as PTX)
-                         * and settle the occupancy contract; no-op afterwards */
-                        cu_prog_prepare(device_driver_id, command);
+                        /* resolve the kernel handle (JIT'd kernels arrive as PTX);
+                         * no-op afterwards */
+                        cu_prog_resolve(device_driver_id, command);
                         /* a graph node has one kernel: settle on a variant and a size */
                         cu_prog_settle(device_driver_id, command);
                         /* fn is CGIR's uniform void(void**) program pointer; for a
@@ -1904,9 +1609,9 @@ cu_command_launch_untimed(
 
         case (cgir::COMMAND_TYPE_PROG):
         {
-            /* resolve the kernel handle (JIT'd kernels arrive as PTX) and settle
-             * the occupancy contract; no-op afterwards */
-            cu_prog_prepare(device_driver_id, command);
+            /* resolve the kernel handle (JIT'd kernels arrive as PTX); no-op
+             * afterwards */
+            cu_prog_resolve(device_driver_id, command);
 
             /* the kernel and launch size, see cu_prog_pick */
             CUfunction   fn;
@@ -2685,6 +2390,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 
     REGISTER(get_name);
     REGISTER(get_ndevices_max);
+    REGISTER(command_queue_suggest);
 
     REGISTER(device_create);
     REGISTER(device_init);
