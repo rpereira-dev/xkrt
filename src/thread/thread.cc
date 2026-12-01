@@ -43,6 +43,7 @@
 # include <xkrt/thread/thread.h>
 
 # include <cassert>
+# include <chrono>
 # include <cstring>
 # include <cerrno>
 
@@ -638,6 +639,18 @@ task_wait_until(runtime_t * runtime, Done && done)
     // Poll first for fast way out
     mem_barrier();
     SPIN32 ;
+
+    // Then keep polling, and work stealing, for XKRT_TASK_WAIT_SPIN_TIME
+    const uint64_t spin_ns = runtime->conf.task_wait_spin_time_ns;
+    if (spin_ns)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto dt = std::chrono::nanoseconds(spin_ns);
+        do {
+            if (!runtime->task_schedule())
+                SPIN64 ;
+        } while (std::chrono::steady_clock::now() - t0 < dt);
+    }
 
     // Else, work steal and sleep with backoff
     constexpr int initial_backoff = 1024 ;  // Initial backoff time in nanoseconds

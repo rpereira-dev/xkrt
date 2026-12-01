@@ -253,6 +253,13 @@ __parse_prog_grid_tuning(conf_t * conf, char const * value)
 }
 
 static void
+__parse_prog_tuning_report(conf_t * conf, char const * value)
+{
+    if (value)
+        conf->device.prog_tuning_report = atoi(value) != 0;
+}
+
+static void
 __parse_h2d_per_queue(conf_t * conf, char const * value)
 {
     if (value)
@@ -448,6 +455,16 @@ __parse_progress_thread_spin_time(conf_t * conf, char const * value)
 }
 
 static void
+__parse_task_wait_spin_time(conf_t * conf, char const * value)
+{
+    if (value)
+    {
+        const double ms = atof(value);
+        conf->task_wait_spin_time_ns = ms > 0.0 ? (uint64_t) (ms * 1e6) : 0;
+    }
+}
+
+static void
 __parse_task_prefetch(conf_t * conf, char const * value)
 {
     if (value)
@@ -511,9 +528,11 @@ static conf_parse_t CONF_PARSE[] = {
     {"PRECISION",                        NULL,                              NULL},
     {"REPLAY_DEVICE_ORDERING",           __parse_replay_device_ordering,    "When replaying a command graph, launch a device command as soon as its predecessors on devices of the same driver are launched -- its stream waits on their events, so the devices order them -- instead of when the host has seen them complete. Removes the host round trip between dependent device commands. Commands depending on the host or on a device of another driver still wait for completion. Default 1."},
     {"PROG_GRID_TUNING",                 __parse_prog_grid_tuning,          "Device programs whose launch size the runtime may choose (e.g., OpenMP target regions without num_teams): time each candidate block count (the recorded one, and 1, 2, 4, 8, 16 blocks per SM below it) and keep the fastest, with the protocol and sample count of PROG_VARIANT_SAMPLES. 0 keeps the recorded launch size. Default 1."},
+    {"PROG_TUNING_REPORT",               __parse_prog_tuning_report,        "Boolean: print every auto-tuning decision of PROG_VARIANT_SAMPLES and PROG_GRID_TUNING when it is made, one line each (choice, program, commands sharing it, best time of each candidate, kept candidate), to the logger's stream even when the logger is compiled out. Default 0."},
     {"PROG_VARIANT_SAMPLES",             __parse_prog_variant_samples,      "Device programs that have both a JIT-compiled and an ahead-of-time implementation (cgir CGIR_JIT_VARIANT=auto): timed launches of each variant to collect before keeping the faster one (by best launch: event timing noise only ever adds time). The first launch of each variant is a discarded warm-up. Launches alternate between the two while measuring, so no work is ever repeated. Command packs (CUDA graphs) holding such programs run unpacked, serialized in dependency order, until every program in them is decided. 0 = do not measure, launch the JIT'd code. The same count applies to the launch sizes of grid-flexible device programs. Default 3."},
     {"PROGRESS_THREAD_SPIN_TIME",        __parse_progress_thread_spin_time, "Time (ms, may be fractional) a progression thread with nothing to do keeps polling before it sleeps on a condition variable. Waking it costs ~5-20 us on the launch path of the next command; spinning keeps the core busy. 0 sleeps after a few polls. Ignored with BUSY_POLLING (never sleeps). Default 0: spinning slowed LULESH +packing ~1.5-2x on GH200/GB300 and helped nothing measured."},
     {"STATS",                            __parse_stats,                     "Boolean to dump stats on deinit"},
+    {"TASK_WAIT_SPIN_TIME",              __parse_task_wait_spin_time,       "Time (ms, may be fractional) a thread waiting in a taskwait keeps polling and work stealing before it sleeps with nanosleep backoff."},
     {"TASK_PREFETCH",                    __parse_task_prefetch,             "If enabled, after completing a task, initiate data copies for all its WaR successors that place of execution is already known (else, copies only starts once the successor is ready)."},
     {"TASKGRAPH_DUMP",                   __parse_taskgraph_dump,           "If enabled, dump a taskgraph to a dot file after recording it."},
     {"TOOL_PATH",                        __parse_tool_path,                 "Path to a tooling interface (XKRT-T) shared library exporting `xkrt_tool_start` (requires `-DUSE_TOOLS=ON`)"},
@@ -594,11 +613,13 @@ conf_t::init(void)
     this->device.use_p2p                        = true;
     this->device.prog_variant_samples           = 3;
     this->device.prog_grid_tuning               = true;
+    this->device.prog_tuning_report             = false;
     this->merge_copies                          = false;
     this->protect_registered_memory_overflow    = true;
     this->enable_progress_thread_pause          = true;
     this->enable_busy_polling                   = false;
     this->progress_thread_spin_time_ns          = 0;            /* off: see the table entry */
+    this->task_wait_spin_time_ns                = 200000000;    /* 200 ms */
     this->replay_device_ordering                = true;
     this->enable_prefetching                    = true;
     this->warmup                                = false;
@@ -635,5 +656,5 @@ conf_t::init(void)
     __parse_with_respect_to_prefix(this, "XKAAPI_");
     __parse_with_respect_to_prefix(this, "XKRT_");
 
-    tuning::configure(this->device.prog_variant_samples);
+    tuning::configure(this->device.prog_variant_samples, this->device.prog_tuning_report);
 }

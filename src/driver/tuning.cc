@@ -34,6 +34,8 @@
 ** knowledge of the CeCILL-C license and that you accept its terms.
 **/
 
+// TODO: reorganize all this, to avoid globals. Should be in some structure of runtime_t
+
 /* See tuning.hpp. */
 
 # include "tuning.hpp"
@@ -110,6 +112,7 @@ typedef struct  member_t
 static spinlock_t lock = SPINLOCK_INITIALIZER;
 static std::map<std::pair<choice_kind_t, pool_key_t>, pool_t> pools;
 static std::atomic<unsigned int> nsamples(3);
+static std::atomic<bool>         report(false);
 
 static const char *
 kind_name(choice_kind_t kind)
@@ -154,6 +157,15 @@ try_decide_locked(pool_t * p)
     }
     LOGGER_INFO("prog `%s`: %s %s (best of %u launches each): keeping %s",
                 p->name.c_str(), kind_name(p->kind), line.c_str(), s, p->labels[b].c_str());
+
+    /* XKRT_PROG_TUNING_REPORT: asked for explicitly, so not through the logger
+     * (compiled out of release builds), but to its stream */
+    if (report.load(std::memory_order_relaxed))
+    {
+        fprintf(LOGGER_FD, "XKRT tuning: %s prog `%s` commands=%u %s kept=%s\n",
+                kind_name(p->kind), p->name.c_str(), p->ncmds, line.c_str(), p->labels[b].c_str());
+        fflush(LOGGER_FD);
+    }
 }
 
 static void
@@ -194,9 +206,10 @@ XKRT_NAMESPACE::tuning::variant_of(int candidate)
 # if XKRT_SUPPORT_AUTOTUNING
 
 void
-XKRT_NAMESPACE::tuning::configure(unsigned int samples)
+XKRT_NAMESPACE::tuning::configure(unsigned int samples, bool report_decisions)
 {
     nsamples.store(samples, std::memory_order_relaxed);
+    report.store(report_decisions, std::memory_order_relaxed);
 }
 
 unsigned int
