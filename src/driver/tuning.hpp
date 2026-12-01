@@ -140,8 +140,10 @@ struct sink_t
 
 /* Timed launches per candidate (XKRT_PROG_VARIANT_SAMPLES), and per command
  * duration. Set once from the runtime configuration; 3 until then. 0 decides
- * every choice for its first candidate without measuring. */
-void     configure(unsigned int samples);
+ * every choice for its first candidate without measuring. `report`
+ * (XKRT_PROG_TUNING_REPORT) prints each decision when it is made, to the
+ * logger's stream even if the logger is compiled out. */
+void     configure(unsigned int samples, bool report);
 unsigned samples(void);
 
 /* The candidate `command` runs this launch, for the `kind` choice among `n`
@@ -200,7 +202,7 @@ forget(command_t * command)
 /* Auto-tuning compiled out (USE_AUTOTUNING=OFF): nothing is measured, every
  * choice is its first candidate (the JIT'd code, the recorded launch size),
  * as with XKRT_PROG_VARIANT_SAMPLES=0, and commands get no duration. */
-inline void     configure(unsigned int) {}
+inline void     configure(unsigned int, bool) {}
 inline unsigned samples(void) { return 0; }
 inline int choose(choice_kind_t, const command_t *, const pool_key_t &, unsigned int,
                   const char *, const std::function<std::string(unsigned int)> &,

@@ -88,6 +88,12 @@ typedef struct  conf_device_t
      * fastest (same protocol and sample count as the variants). */
     bool prog_grid_tuning;
 
+    /* Print every auto-tuning decision (variant, launch size) when it is
+     * made: program, commands sharing it, best time of each candidate, kept
+     * candidate. */
+    bool prog_tuning_report;
+
+    /* Memory allocation configuration */
     memory_allocator_type_t memory_allocator_type;
     memory_size_t memory_size_initial;
     memory_size_t memory_size_resize;
@@ -141,6 +147,10 @@ typedef struct  conf_s
      * costs a wake-up -- a futex wake and a reschedule, 5-20 us -- on the launch
      * path of the next command. Ignored with enable_busy_polling. */
     uint64_t progress_thread_spin_time_ns;
+
+    /* How long (ns) a thread waiting in a taskwait keeps polling (and work
+     * stealing) (XKRT_TASK_WAIT_SPIN_TIME) before it sleeps with backoff. */
+    uint64_t task_wait_spin_time_ns;
 
     /* Command-graph replay: release a device command as soon as its
      * predecessors, on devices of the same driver, are launched, the devices
