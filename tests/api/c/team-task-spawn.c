@@ -61,7 +61,7 @@ main(void)
     xkrt_runtime_t * runtime;
     assert(xkrt_init(&runtime) == 0);
 
-    xkrt_team_t * team = xkrt_team_driver_get(runtime, XKRT_DRIVER_TYPE_HOST);
+    xkrt_team_t * team = xkrt_team_driver_get(runtime, XKRT_HOST_DRIVER_INDEX);
     assert(team);
 
     int done[N];

@@ -12,15 +12,17 @@
 
 ## Optional Dependencies
 
-### GPU Backends
+### GPU Drivers
 
-| Backend | CMake Option | Library |
-|---------|-------------|---------|
-| CUDA | `-DUSE_CUDA=on` | NVIDIA CUDA Driver API |
-| HIP | `-DUSE_HIP=on` | AMD ROCm HIP |
-| Level Zero | `-DUSE_ZE=on` | Intel oneAPI Level Zero |
-| SYCL | `-DUSE_SYCL=on` | SYCL (e.g., Intel DPC++) |
-| OpenCL | `-DUSE_CL=on` | OpenCL |
+Device drivers are plugins, built separately against an installed XKRT (see [Drivers](#building-drivers)):
+
+| Driver | Project | Library |
+|--------|---------|---------|
+| `cuda` | `drivers/cuda` | NVIDIA CUDA Driver API |
+| `hip` | `drivers/hip` | AMD ROCm HIP |
+| `ze` | `drivers/ze` | Intel oneAPI Level Zero |
+| `sycl` | `drivers/sycl` | SYCL (e.g., Intel DPC++) |
+| `cl` | `drivers/cl` | OpenCL |
 
 ### BLAS Libraries
 
@@ -62,24 +64,11 @@ CC=clang CXX=clang++ cmake \
 make -j$(nproc)
 ```
 
-### With CUDA Support
+### Optimized Release
 
 ```bash
 mkdir build && cd build
-CC=clang CXX=clang++ \
-    CMAKE_PREFIX_PATH=$CUDA_PATH:$CMAKE_PREFIX_PATH \
-    cmake -DUSE_CUDA=on ..
-make -j$(nproc)
-```
-
-### With CUDA (Optimized Release)
-
-```bash
-mkdir build && cd build
-CC=clang CXX=clang++ \
-    CMAKE_PREFIX_PATH=$CUDA_PATH:$CMAKE_PREFIX_PATH \
-    cmake \
-    -DUSE_CUDA=on \
+CC=clang CXX=clang++ cmake \
     -DUSE_SHUT_UP=on \
     -DENABLE_HEAVY_DEBUG=off \
     -DCMAKE_BUILD_TYPE=Release \
@@ -87,15 +76,16 @@ CC=clang CXX=clang++ \
 make -j$(nproc)
 ```
 
-### With Multiple Backends
+### Drivers {#building-drivers}
+
+Once XKRT is installed, build and install the drivers you need, each a CMake project of `drivers/<name>/`:
 
 ```bash
-CC=clang CXX=clang++ cmake \
-    -DUSE_CUDA=on \
-    -DUSE_HIP=on \
-    -DUSE_ZE=on \
-    ..
+CC=clang CXX=clang++ cmake -S drivers/cuda -B build-cuda -DXKRT_DIR=<prefix>/lib/cmake/XKRT
+cmake --build build-cuda --target install
 ```
+
+A driver installs by default in XKRT's prefix, as `lib/xkrt/drivers/libxkrt_driver_<name>.so`: XKRT loads the drivers of that directory at initialization, and of the directories in `XKRT_DRIVERS_PATH`. Driver options, such as `USE_NVML` for `cuda`, are in their `CMakeLists.txt`.
 
 ---
 
@@ -103,11 +93,6 @@ CC=clang CXX=clang++ cmake \
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `USE_CUDA` | `off` | Enable NVIDIA CUDA backend |
-| `USE_HIP` | `off` | Enable AMD HIP backend |
-| `USE_ZE` | `off` | Enable Intel Level Zero backend |
-| `USE_SYCL` | `off` | Enable SYCL backend |
-| `USE_CL` | `off` | Enable OpenCL backend |
 | `USE_STATS` | `off` | Enable runtime statistics collection |
 | `USE_SHUT_UP` | `off` | Suppress informational log messages |
 | `USE_JULIA` | `off` | Enable Julia bindings |
@@ -122,17 +107,10 @@ CC=clang CXX=clang++ cmake \
 
 ## Build Outputs
 
-XKRT builds as a set of shared libraries:
-
 | Library | Description |
 |---------|-------------|
-| `libxkrt.so` | Core runtime library |
-| `libxkrt_driver_host.so` | Host CPU driver (always built) |
-| `libxkrt_driver_cu.so` | CUDA driver (if `USE_CUDA=on`) |
-| `libxkrt_driver_hip.so` | HIP driver (if `USE_HIP=on`) |
-| `libxkrt_driver_ze.so` | Level Zero driver (if `USE_ZE=on`) |
-| `libxkrt_driver_sycl.so` | SYCL driver (if `USE_SYCL=on`) |
-| `libxkrt_driver_cl.so` | OpenCL driver (if `USE_CL=on`) |
+| `libxkrt.so` | Core runtime library, with the host driver |
+| `xkrt/drivers/libxkrt_driver_<name>.so` | Device drivers, built by their own projects |
 
 ---
 
@@ -145,15 +123,15 @@ cmake --install build --prefix /your/install/path
 This installs:
 - Headers to `<prefix>/include/xkrt/`
 - Libraries to `<prefix>/lib/`
-- CMake config files to `<prefix>/lib/cmake/xkrt/`
+- CMake config files to `<prefix>/lib/cmake/XKRT/`
 
 ### Using XKRT from CMake
 
 After installation, use `find_package`:
 
 ```cmake
-find_package(xkrt REQUIRED)
-target_link_libraries(my_app PRIVATE xkrt::xkrt)
+find_package(XKRT REQUIRED)
+target_link_libraries(my_app PRIVATE XKRT::xkrt)
 ```
 
 ---

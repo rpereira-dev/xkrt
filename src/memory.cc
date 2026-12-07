@@ -90,12 +90,12 @@ runtime_t::memory_host_allocate(
     const size_t size
 ) {
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_memory_host_allocate)
         return driver->f_memory_host_allocate(device->driver_id, size);
     else
     {
-        LOGGER_WARN("Driver `%s` does not implement memory_alloc_host", driver->f_get_name());
+        LOGGER_WARN("Driver `%s` does not implement memory_alloc_host", driver->get_name());
         return malloc(size);
     }
 }
@@ -107,12 +107,12 @@ runtime_t::memory_host_deallocate(
     const size_t size
 ) {
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_memory_host_deallocate)
         driver->f_memory_host_deallocate(device->driver_id, mem, size);
     else
     {
-        LOGGER_WARN("Driver `%s` does not implement memory_dealloc_host", driver->f_get_name());
+        LOGGER_WARN("Driver `%s` does not implement memory_dealloc_host", driver->get_name());
         free(mem);
     }
 }
@@ -123,11 +123,11 @@ runtime_t::memory_unified_allocate(
     const size_t size
 ) {
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_memory_unified_allocate)
         return driver->f_memory_unified_allocate(device->driver_id, size);
     else
-        LOGGER_FATAL("Driver `%s` does not implement memory_alloc_unified", driver->f_get_name());
+        LOGGER_FATAL("Driver `%s` does not implement memory_alloc_unified", driver->get_name());
     return NULL;
 }
 
@@ -138,12 +138,12 @@ runtime_t::memory_unified_deallocate(
     const size_t size
 ) {
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_memory_unified_deallocate)
         driver->f_memory_unified_deallocate(device->driver_id, mem, size);
     else
     {
-        LOGGER_FATAL("Driver `%s` does not implement memory_dealloc_unified", driver->f_get_name());
+        LOGGER_FATAL("Driver `%s` does not implement memory_dealloc_unified", driver->get_name());
     }
 }
 
@@ -155,13 +155,11 @@ runtime_t::memory_unified_advise(
 ) {
     if (device_unique_id == XKRT_HOST_DEVICE_UNIQUE_ID)
     {
-        for (uint8_t driver_id = 0 ; driver_id < XKRT_DRIVER_TYPE_MAX; ++driver_id)
+        for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
         {
-            driver_t * driver = this->driver_get((driver_type_t) driver_id);
-            if (!driver)
-                continue ;
+            driver_t * driver = this->driver_get(index);
             if (!driver->f_memory_unified_advise_host)
-                LOGGER_DEBUG("Driver `%u` does not implement host memory advice", driver_id);
+                LOGGER_DEBUG("Driver `%s` does not implement host memory advice", driver->get_name());
             else
             {
                 if (driver->f_memory_unified_advise_host(addr, size) == 0)
@@ -177,7 +175,7 @@ runtime_t::memory_unified_advise(
     else
     {
         device_t * device = this->device_get(device_unique_id);
-        driver_t * driver = this->driver_get(device->driver_type);
+        driver_t * driver = this->driver_get(device->driver_index);
         if (driver->f_memory_unified_advise_device)
         {
             if (driver->f_memory_unified_advise_device(device->driver_id, addr, size) == 0)
@@ -187,7 +185,7 @@ runtime_t::memory_unified_advise(
                 # endif /* XKRT_SUPPORT_STATS */
             }
             else
-                LOGGER_WARN("memory_unified_advise not supported for driver `%u`", device->driver_type);
+                LOGGER_WARN("memory_unified_advise not supported for driver `%s`", driver->get_name());
         }
     }
     return 0;
@@ -201,13 +199,11 @@ runtime_t::memory_unified_prefetch(
 ) {
     if (device_unique_id == XKRT_HOST_DEVICE_UNIQUE_ID)
     {
-        for (uint8_t driver_id = 0 ; driver_id < XKRT_DRIVER_TYPE_MAX; ++driver_id)
+        for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
         {
-            driver_t * driver = this->driver_get((driver_type_t) driver_id);
-            if (!driver)
-                continue ;
+            driver_t * driver = this->driver_get(index);
             if (!driver->f_memory_unified_prefetch_host)
-                LOGGER_DEBUG("Driver `%u` does not implement host memory prefetch", driver_id);
+                LOGGER_DEBUG("Driver `%s` does not implement host memory prefetch", driver->get_name());
             else
             {
                 if (driver->f_memory_unified_prefetch_host(addr, size) == 0)
@@ -223,7 +219,7 @@ runtime_t::memory_unified_prefetch(
     else
     {
         device_t * device = this->device_get(device_unique_id);
-        driver_t * driver = this->driver_get(device->driver_type);
+        driver_t * driver = this->driver_get(device->driver_index);
         if (driver->f_memory_unified_prefetch_device)
         {
             if (driver->f_memory_unified_prefetch_device(device->driver_id, addr, size) == 0)
@@ -233,7 +229,7 @@ runtime_t::memory_unified_prefetch(
                 # endif /* XKRT_SUPPORT_STATS */
             }
             else
-                LOGGER_WARN("memory_unified_prefetch not supported for driver `%u`", device->driver_type);
+                LOGGER_WARN("memory_unified_prefetch not supported for driver `%s`", driver->get_name());
         }
     }
 

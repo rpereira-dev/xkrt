@@ -279,7 +279,7 @@ runtime_t::stats_report(void)
     {
         device_t * device = this->drivers.devices.list[device_unique_id];
 
-        driver_t * driver = this->driver_get(device->driver_type);
+        driver_t * driver = this->driver_get(device->driver_index);
         LOGGER_WARN("Device %u", device->unique_id);
 
         char info[512];

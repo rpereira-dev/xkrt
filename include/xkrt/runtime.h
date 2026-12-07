@@ -692,7 +692,7 @@ struct  runtime_t
      */
     int memory_register_async(void * ptr, const size_t size, int n)
     {
-        team_t * team = this->team_get(XKRT_DRIVER_TYPE_HOST, 0);
+        team_t * team = this->team_get(XKRT_HOST_DRIVER_INDEX, 0);
         assert(team);
         return this->memory_register_async(team, ptr, size, n);
     }
@@ -709,7 +709,7 @@ struct  runtime_t
      */
     int memory_unregister_async(void * ptr, const size_t size, int n)
     {
-        team_t * team = this->team_get(XKRT_DRIVER_TYPE_HOST, 0);
+        team_t * team = this->team_get(XKRT_HOST_DRIVER_INDEX, 0);
         assert(team);
         return this->memory_unregister_async(team, ptr, size, n);
     }
@@ -726,7 +726,7 @@ struct  runtime_t
      */
     int memory_touch_async     (void * ptr, const size_t size, int n)
     {
-        team_t * team = this->team_get(XKRT_DRIVER_TYPE_HOST, 0);
+        team_t * team = this->team_get(XKRT_HOST_DRIVER_INDEX, 0);
         assert(team);
         return this->memory_touch_async(team, ptr, size, n);
     }
@@ -1226,25 +1226,25 @@ struct  runtime_t
 
     /**
      * @brief Retrieve the thread team for a specific device
-     * @param type Driver type (e.g., CPU, GPU)
+     * @param index Index of the device's driver
      * @param device_driver_id Device identifier within the driver
      * @return Pointer to the team, or nullptr if not found
      */
-    team_t * team_get(const driver_type_t type, const device_driver_id_t device_driver_id);
+    team_t * team_get(const driver_index_t index, const device_driver_id_t device_driver_id);
 
     /**
-     * @brief Retrieve the thread team for a specific driver type
-     * @param type Driver type (e.g., CPU, GPU)
+     * @brief Retrieve the thread team of a driver
+     * @param index Driver index
      * @return Pointer to the team, or nullptr if not found
      */
-    team_t * team_get(const driver_type_t type);
+    team_t * team_get(const driver_index_t index);
 
     /**
-     * @brief Retrieve the first available team from multiple driver types
-     * @param types Bitfield of driver types to search
+     * @brief Retrieve the first available team from multiple drivers
+     * @param indices Bitfield of driver indices to search
      * @return Pointer to the first non-null team found, or nullptr
      */
-    team_t * team_get_any(const driver_type_bitfield_t types);
+    team_t * team_get_any(const driver_index_bitfield_t indices);
 
     ////////////
     // ENERGY //
@@ -1269,11 +1269,18 @@ struct  runtime_t
     ///////////////
 
     /**
-     * @brief Get a driver by type
-     * @param type Driver type to retrieve
-     * @return Pointer to the driver, or nullptr if not found
+     * @brief Get a loaded driver by index
+     * @param index Driver index, in [0, drivers.n[
+     * @return Pointer to the driver
      */
-    driver_t * driver_get(const driver_type_t type);
+    driver_t * driver_get(const driver_index_t index);
+
+    /**
+     * @brief Get a loaded driver by name (e.g. "cuda"), case-insensitive
+     * @param name Driver name
+     * @return Pointer to the driver, or nullptr if no such driver is loaded
+     */
+    driver_t * driver_get_by_name(const char * name);
 
     /**
      * @brief Get a device by its global identifier
@@ -1283,11 +1290,11 @@ struct  runtime_t
     device_t * device_get(const device_unique_id_t device_unique_id);
 
     /**
-     * @brief Get bitfield of all devices for a given driver type
-     * @param type Driver type
+     * @brief Get bitfield of all devices of a driver
+     * @param index Driver index
      * @return Bitfield with bits set for each available device
      */
-    device_unique_id_bitfield_t devices_get(const driver_type_t type);
+    device_unique_id_bitfield_t devices_get(const driver_index_t index);
 
     /**
      * @brief Get the number of committed (active) devices

@@ -179,7 +179,7 @@ typedef struct  args_t
     args_t(TYPE * src, TYPE * dst, int tx, int ty) : src(src), dst(dst), tile_x(tx), tile_y(ty) {}
 }               args_t;
 
-# if XKRT_SUPPORT_CUDA
+# if HEAT_USE_CUDA
 
 # include <xkrt/driver/driver-cu.h>
 # include <xkrt/logger/logger-cu.h>
@@ -231,9 +231,9 @@ cuda(
     );
     CU_SAFE_CALL(cuEventRecord(queue->cu.events.buffer[idx], custream));
 }
-# endif /* XKRT_SUPPORT_CUDA */
+# endif /* HEAT_USE_CUDA */
 
-# if XKRT_SUPPORT_ZE
+# if HEAT_USE_ZE
 
 int
 read_from_binary(unsigned char **output, size_t * size, const char *name)
@@ -291,7 +291,7 @@ ze(
     if (args->tile_y == 0)  dst = dst - ld_dst;
     else                    src = src + ld_src;
 
-    driver_t * driver = runtime->driver_get(XKRT_DRIVER_TYPE_ZE);
+    driver_t * driver = runtime->driver_get(device->driver_index);
     assert(driver);
 
     // retrieve module, or compile it
@@ -299,9 +299,6 @@ ze(
     xkrt_driver_module_t module = ZE_MODULES[device_id];
     if (module == NULL)
     {
-        driver_t * driver = runtime->driver_get(XKRT_DRIVER_TYPE_ZE);
-        assert(driver);
-
         unsigned char * file;
         size_t size;
         const char * name = "../src/kernels/diffusion.ar";
@@ -351,9 +348,9 @@ ze(
 
     ZE_SAFE_CALL(zeCommandListAppendLaunchKernel(queue->ze.command.list, fn, &dispatch, queue->ze.events.list[idx], 0, NULL));
 }
-# endif /* XKRT_SUPPORT_ZE */
+# endif /* HEAT_USE_ZE */
 
-# if XKRT_SUPPORT_HIP
+# if HEAT_USE_HIP
 
 # include <xkrt/driver/driver-hip.h>
 # include <xkrt/logger/logger-hip.h>
@@ -405,7 +402,7 @@ hip(
     );
     HIP_SAFE_CALL(hipEventRecord(queue->hip.events.buffer[idx], hipstream));
 }
-# endif /* XKRT_SUPPORT_HIP */
+# endif /* HEAT_USE_HIP */
 
 static void
 update_cpu(TYPE * src, TYPE * dst)
@@ -437,6 +434,15 @@ routine_task(
     return runtime->task_kernel_launch<synchronous>(device, task, (kernel_launcher_t) F);
 }
 
+/* set the routine of the format for the driver of that name, if loaded */
+static void
+format_set(task_format_t * format, const char * driver_name, task_format_func_t f)
+{
+    driver_t * driver = runtime.driver_get_by_name(driver_name);
+    if (driver)
+        format->f[driver->index] = f;
+}
+
 static void
 setup_tasks(void)
 {
@@ -445,17 +451,17 @@ setup_tasks(void)
         task_format_t format;
         memset(&format, 0, sizeof(task_format_t));
 
-        # if XKRT_SUPPORT_CUDA
-        format.f[XKRT_DRIVER_TYPE_CUDA] = (task_format_func_t) routine_task<cuda>;
-        # endif /* XKRT_SUPPORT_CUDA */
+        # if HEAT_USE_CUDA
+        format_set(&format, "cuda", (task_format_func_t) routine_task<cuda>);
+        # endif /* HEAT_USE_CUDA */
 
-        # if XKRT_SUPPORT_ZE
-        format.f[XKRT_DRIVER_TYPE_ZE] = (task_format_func_t) routine_task<ze>;
-        # endif /* XKRT_SUPPORT_ZE */
+        # if HEAT_USE_ZE
+        format_set(&format, "ze", (task_format_func_t) routine_task<ze>);
+        # endif /* HEAT_USE_ZE */
 
-        # if XKRT_SUPPORT_HIP
-        format.f[XKRT_DRIVER_TYPE_HIP] = (task_format_func_t) routine_task<hip>;
-        # endif /* XKRT_SUPPORT_HIP */
+        # if HEAT_USE_HIP
+        format_set(&format, "hip", (task_format_func_t) routine_task<hip>);
+        # endif /* HEAT_USE_HIP */
 
         snprintf(format.label, sizeof(format.label), "heat-diffusion");
         diffusion_format_id = runtime.task_format_create(&format);
@@ -466,7 +472,7 @@ setup_tasks(void)
         task_format_t format;
         memset(&format, 0, sizeof(task_format_t));
 
-        format.f[XKRT_DRIVER_TYPE_HOST] = (task_format_func_t) export_vtk;
+        format.f[XKRT_TASK_FORMAT_TARGET_HOST] = (task_format_func_t) export_vtk;
         snprintf(format.label, sizeof(format.label), "export-vtk");
         export_vtk_format_id = runtime.task_format_create(&format);
     }

@@ -44,7 +44,6 @@ extern "C" {
 #endif /* __cplusplus */
 
 # include <xkrt/driver/driver-module.h>
-# include <xkrt/driver/driver-type.h>
 # include <xkrt/driver/kernel-launcher.h>
 # include <xkrt/driver/power.h>
 # include <xkrt/driver/queue-command-list-counter.h>
@@ -136,9 +135,11 @@ void   xkrt_memory_host_deallocate   (xkrt_runtime_t * runtime, xkrt_device_uniq
 void * xkrt_memory_unified_allocate  (xkrt_runtime_t * runtime, xkrt_device_unique_id_t device, size_t size);
 void   xkrt_memory_unified_deallocate(xkrt_runtime_t * runtime, xkrt_device_unique_id_t device, void * ptr, size_t size);
 
-/* Drivers/devices */
-xkrt_driver_t * xkrt_driver_get(xkrt_runtime_t * runtime, xkrt_driver_type_t type);
-xkrt_device_t * xkrt_device_get(xkrt_runtime_t * runtime, xkrt_device_unique_id_t device);
+/* Drivers/devices: drivers are loaded at run time, and indexed in [0, xkrt_get_ndrivers()[ */
+unsigned int    xkrt_get_ndrivers      (xkrt_runtime_t * runtime);
+xkrt_driver_t * xkrt_driver_get        (xkrt_runtime_t * runtime, xkrt_driver_index_t index);
+xkrt_driver_t * xkrt_driver_get_by_name(xkrt_runtime_t * runtime, const char * name);   /* NULL if not loaded */
+xkrt_device_t * xkrt_device_get        (xkrt_runtime_t * runtime, xkrt_device_unique_id_t device);
 
 xkrt_driver_t * xkrt_device_driver_get(xkrt_runtime_t * runtime, xkrt_device_t * device);
 xkrt_device_driver_id_t xkrt_device_driver_id_get(xkrt_runtime_t * runtime, xkrt_device_t * device);
@@ -215,9 +216,9 @@ void xkrt_task_prog_launch(
 );
 
 /* TEAM UTILITIES */
-xkrt_team_t * xkrt_team_driver_device_get(xkrt_runtime_t * runtime, xkrt_driver_type_t type, xkrt_device_driver_id_t device_driver_id);
-xkrt_team_t * xkrt_team_driver_get       (xkrt_runtime_t * runtime, xkrt_driver_type_t type);
-xkrt_team_t * xkrt_team_driver_get_any   (xkrt_runtime_t * runtime, xkrt_driver_type_bitfield_t types);
+xkrt_team_t * xkrt_team_driver_device_get(xkrt_runtime_t * runtime, xkrt_driver_index_t index, xkrt_device_driver_id_t device_driver_id);
+xkrt_team_t * xkrt_team_driver_get       (xkrt_runtime_t * runtime, xkrt_driver_index_t index);
+xkrt_team_t * xkrt_team_driver_get_any   (xkrt_runtime_t * runtime, xkrt_driver_index_bitfield_t indices);
 
 /* TEAM TASK SPAWN */
 void xkrt_team_task_spawn(
@@ -244,6 +245,12 @@ int xkrt_task_format_set(xkrt_runtime_t * runtime, xkrt_task_format_id_t fmtid, 
 
 const char *
 xkrt_driver_get_name(
+    xkrt_driver_t * driver
+);
+
+/* the driver's index, which is also the target of its task format implementations */
+xkrt_driver_index_t
+xkrt_driver_get_index(
     xkrt_driver_t * driver
 );
 

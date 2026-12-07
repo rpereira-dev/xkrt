@@ -47,14 +47,21 @@
 # include <xkrt/sync/spinlock.h>
 # include <xkrt/thread/thread.h>
 
+# include <algorithm>
 # include <cassert>
 # include <cstdlib>
 # include <cstring>
 # include <cerrno>
 # include <climits>
 # include <new>
+# include <string>
+# include <vector>
 
-# include "tuning.hpp"
+# include <dirent.h>
+# include <dlfcn.h>
+# include <strings.h>
+
+# include <xkrt/driver/tuning.hpp>
 
 XKRT_NAMESPACE_BEGIN;
 
@@ -100,7 +107,7 @@ driver_thread_main(
 
     // initialize device attributes
     device->state       = XKRT_DEVICE_STATE_CREATE;
-    device->driver_type = driver->type;
+    device->driver_index = driver->index;
     device->driver_id   = device_driver_id;
     device->conf        = &(runtime->conf.device);
     device->unique_id   = device_unique_id;
@@ -186,12 +193,12 @@ driver_thread_main(
     memset(affinity, 0, sizeof(runtime->router.affinity[device->unique_id]));
     int err = driver->f_device_commit(device->driver_id, affinity);
     if (err)
-        LOGGER_FATAL("Commit fail device %d of driver %s", device->driver_id, driver->f_get_name());
+        LOGGER_FATAL("Commit fail device %d of driver %s", device->driver_id, driver->get_name());
     assert(device->state == XKRT_DEVICE_STATE_INIT);
     device->state = XKRT_DEVICE_STATE_COMMIT;
 
     // can only have 1 host device, that is the device 0
-    assert(driver->type != XKRT_DRIVER_TYPE_HOST || driver->devices.n == 1);
+    assert(driver->index != XKRT_HOST_DRIVER_INDEX || driver->devices.n == 1);
 
     // print affinity
     for (int i = 0 ; i < XKRT_DEVICES_PERF_RANK_MAX ; ++i)
@@ -214,8 +221,7 @@ driver_thread_main(
     //////////////////////////////////////////////////
 
     // number of thread per device
-    conf_driver_t * driver_conf = runtime->conf.drivers.list + driver->type;
-    int nthreads_per_device = driver_conf->nthreads_per_device;
+    int nthreads_per_device = runtime->conf.drivers.nthreads_per_device(driver->get_name());
     assert(nthreads_per_device > 0);
 
     // the device team args
@@ -261,172 +267,262 @@ driver_thread_main(
     if (driver->f_device_destroy)
         driver->f_device_destroy(device->driver_id);
     else
-        LOGGER_WARN("Driver `%u` is missing `f_device_destroy`", driver->type);
+        LOGGER_WARN("Driver `%s` is missing `f_device_destroy`", driver->get_name());
 
     return NULL; // return from the 'driver team'
+}
+
+/* Initialize `driver`, of plugin `handle`, and register it with up to
+ * `ndevices_requested` devices in total: create the team of its devices,
+ * without starting it. Return 0 if registered */
+static int
+driver_register(
+    runtime_t * runtime,
+    driver_t * driver,
+    const char * name,
+    void * handle,
+    const device_unique_id_t ndevices_requested
+) {
+    assert(runtime->drivers.n < XKRT_DRIVERS_MAX);
+
+    driver->name = name;
+    driver->index = runtime->drivers.n;
+    driver->devices.n = 0;
+    LOGGER_INFO("Loading driver `%s`", name);
+
+    if (driver->f_init == NULL || driver->f_init(ndevices_requested - runtime->drivers.devices.n, runtime->conf.device.use_p2p))
+    {
+        LOGGER_WARN("Failed to load driver `%s`", name);
+        return 1;
+    }
+
+    runtime->drivers.list[driver->index]    = driver;
+    runtime->drivers.handles[driver->index] = handle;
+    ++runtime->drivers.n;
+
+    // number of devices for that driver
+    assert(driver->f_get_ndevices_max);
+    unsigned int ndevices_max = driver->f_get_ndevices_max();
+    LOGGER_DEBUG("Driver has up to %u devices", ndevices_max);
+
+    if (ndevices_max == 0)
+        return 0;
+
+    driver->devices.n = (device_driver_id_t) MIN(ndevices_requested - runtime->drivers.devices.n, ndevices_max);
+    assert(driver->devices.n);
+
+    ////////////////////////////////////////////////////////////////////
+    // create a team with 1 thread per device                         //
+    // each thread then forks a new team of threads on that device    //
+    ////////////////////////////////////////////////////////////////////
+
+    // generate places and global ids
+    team_thread_place_t * places = (team_thread_place_t *) malloc(sizeof(team_thread_place_t) * driver->devices.n);
+    assert(places);
+
+    driver->devices.bitfield = 0;
+
+    for (device_driver_id_t device_driver_id = 0; device_driver_id < driver->devices.n ; ++device_driver_id)
+    {
+        assert(driver->f_device_cpuset);
+        int err = driver->f_device_cpuset(runtime->topology, places + device_driver_id, device_driver_id);
+        if (err)
+        {
+            LOGGER_WARN("Invalid cpuset returned for device %d - using default cpuset", device_driver_id);
+            CPU_ZERO(places + device_driver_id);
+            long nproc = sysconf(_SC_NPROCESSORS_CONF);
+            for (int i = 0; i < nproc; ++i)
+                CPU_SET(i, places + device_driver_id);
+        }
+
+        // set the device global id
+        const device_unique_id_t device_unique_id = runtime->drivers.devices.n++;
+        driver->devices.unique_ids[device_driver_id] = device_unique_id;
+        driver->devices.bitfield |= (1 << device_unique_id);
+    }
+
+    // create the driver team
+    driver->team.desc.args                = driver;
+    driver->team.desc.binding.flags       = XKRT_TEAM_BINDING_FLAG_NONE;
+    driver->team.desc.binding.mode        = XKRT_TEAM_BINDING_MODE_COMPACT;
+    driver->team.desc.binding.nplaces     = driver->devices.n;
+    driver->team.desc.binding.places      = XKRT_TEAM_BINDING_PLACES_EXPLICIT;
+    driver->team.desc.binding.places_list = places;
+    driver->team.desc.master_is_member    = false;
+    driver->team.desc.nthreads            = driver->devices.n;
+    driver->team.desc.routine             = (team_routine_t) driver_thread_main;
+
+    // prepare a barrier, to synchronize devices of that driver
+    if (pthread_barrier_init(&driver->barrier, NULL, driver->devices.n))
+        LOGGER_FATAL("Couldnt initialized pthread_barrier_t");
+
+    return 0;
+}
+
+/* Directories searched for driver plugins, in order */
+static std::vector<std::string>
+drivers_plugin_dirs(runtime_t * runtime)
+{
+    std::vector<std::string> dirs;
+
+    // XKRT_DRIVERS_PATH
+    if (const char * path = runtime->conf.drivers.path)
+    {
+        for (const char * p = path ; *p ; )
+        {
+            const char * colon = strchrnul(p, ':');
+            if (colon > p)
+                dirs.emplace_back(p, colon);
+            p = (*colon) ? colon + 1 : colon;
+        }
+    }
+
+    // next to libxkrt.so
+    Dl_info info;
+    if (dladdr((void *) &drivers_plugin_dirs, &info) && info.dli_fname)
+    {
+        std::string dir(info.dli_fname);
+        const size_t slash = dir.rfind('/');
+        dir = (slash == std::string::npos) ? "." : dir.substr(0, slash);
+        dirs.push_back(dir + "/" + XKRT_DRIVERS_DIR);
+    }
+
+    return dirs;
+}
+
+/* Shared libraries of the directory, sorted by name */
+static std::vector<std::string>
+drivers_plugin_files(const std::string & dir)
+{
+    std::vector<std::string> files;
+
+    DIR * d = opendir(dir.c_str());
+    if (d == NULL)
+        return files;
+
+    while (struct dirent * entry = readdir(d))
+    {
+        const size_t len = strlen(entry->d_name);
+        if (len > 3 && strcmp(entry->d_name + len - 3, ".so") == 0)
+            files.push_back(dir + "/" + entry->d_name);
+    }
+    closedir(d);
+
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+/* Load the driver plugin at `path`, and register its driver */
+static void
+driver_load_plugin(
+    runtime_t * runtime,
+    const char * path,
+    const device_unique_id_t ndevices_requested
+) {
+    LOGGER_INFO("Found driver plugin `%s`", path);
+
+    void * handle = dlopen(path, RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
+    if (handle == NULL)
+    {
+        LOGGER_WARN("Could not load driver plugin `%s`: %s", path, dlerror());
+        return ;
+    }
+
+    const driver_plugin_t * plugin = (const driver_plugin_t *) dlsym(handle, XKRT_DRIVER_PLUGIN_SYMBOL);
+    if (plugin == NULL)
+    {
+        LOGGER_WARN("`%s` is not a driver plugin: no `%s` symbol", path, XKRT_DRIVER_PLUGIN_SYMBOL);
+        dlclose(handle);
+        return ;
+    }
+
+    if (plugin->abi_version          != XKRT_DRIVER_ABI_VERSION         ||
+        plugin->sizeof_driver        != sizeof(driver_t)                ||
+        plugin->sizeof_device        != sizeof(device_t)                ||
+        plugin->sizeof_command_queue != sizeof(command_queue_t)         ||
+        plugin->sizeof_command       != sizeof(command_t))
+    {
+        LOGGER_WARN("Driver plugin `%s` was compiled for another XKRT version or configuration - recompile it", path);
+        dlclose(handle);
+        return ;
+    }
+
+    const char * name = plugin->name;
+    if (runtime->driver_get_by_name(name))
+    {
+        LOGGER_INFO("Driver `%s` already loaded, ignoring `%s`", name, path);
+        dlclose(handle);
+        return ;
+    }
+
+    if (runtime->conf.drivers.nthreads_per_device(name) == 0)
+    {
+        LOGGER_INFO("Driver `%s` is not in `XKRT_DRIVERS`, ignoring `%s`", name, path);
+        dlclose(handle);
+        return ;
+    }
+
+    driver_t * driver = plugin->create();
+    if (driver == NULL || driver_register(runtime, driver, name, handle, ndevices_requested))
+        dlclose(handle);
 }
 
 /* initialize drivers and create 1 thread per gpu starting on the passed routine */
 void
 drivers_init(runtime_t * runtime)
 {
-    # pragma message(TODO "Dynamic driver loading not implemented (with dlopen). Only supporting built-in drivers")
-
     // PARAMETERS
     device_unique_id_t ndevices_requested  = runtime->conf.device.ngpus + 1; // host device + ngpus
-    bool use_p2p = runtime->conf.device.use_p2p;
     assert(ndevices_requested < XKRT_DEVICES_MAX);
 
     // SET MEMBERS
     memset(runtime->drivers.list, 0, sizeof(runtime->drivers.list));
+    memset(runtime->drivers.handles, 0, sizeof(runtime->drivers.handles));
     memset(runtime->drivers.devices.list, 0, sizeof(runtime->drivers.devices.list));
+    runtime->drivers.n = 0;
     runtime->drivers.devices.n = 0;
-
-    // LOAD DRIVERS
-    driver_t * (*creators[XKRT_DRIVER_TYPE_MAX])(void);
-    memset(creators, 0, sizeof(creators));
-
-    extern driver_t * XKRT_DRIVER_TYPE_HOST_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_HOST] = XKRT_DRIVER_TYPE_HOST_create_driver;
-    static_assert(XKRT_DRIVER_TYPE_HOST == 0);
-    static_assert(XKRT_HOST_DEVICE_UNIQUE_ID == 0);
-
-    char support[512];
-    strcpy(support, "host");
-
-# if XKRT_SUPPORT_CUDA
-    extern driver_t * XKRT_DRIVER_TYPE_CU_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_CUDA] = XKRT_DRIVER_TYPE_CU_create_driver;
-    strcat(support, ", cuda");
-# endif /* XKRT_SUPPORT_CUDA */
-
-# if XKRT_SUPPORT_ZE
-    extern driver_t * XKRT_DRIVER_TYPE_ZE_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_ZE] = XKRT_DRIVER_TYPE_ZE_create_driver;
-    strcat(support, ", ze");
-# endif /* XKRT_SUPPORT_ZE */
-
-# if XKRT_SUPPORT_CL
-    extern driver_t * XKRT_DRIVER_TYPE_CL_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_CL] = XKRT_DRIVER_TYPE_CL_create_driver;
-    strcat(support, ", opencl");
-# endif /* XKRT_SUPPORT_CL */
-
-# if XKRT_SUPPORT_HIP
-    extern driver_t * XKRT_DRIVER_TYPE_HIP_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_HIP] = XKRT_DRIVER_TYPE_HIP_create_driver;
-    strcat(support, ", hip");
-# endif /* XKRT_SUPPORT_HIP */
-
-# if XKRT_SUPPORT_SYCL
-    extern driver_t * XKRT_DRIVER_TYPE_SYCL_create_driver(void);
-    creators[XKRT_DRIVER_TYPE_SYCL] = XKRT_DRIVER_TYPE_SYCL_create_driver;
-    strcat(support, ", sycl");
-# endif /* XKRT_SUPPORT_SYCL */
-
-    LOGGER_INFO("Built with support for `%s`", support);
 
     // TODO: currently sequentially initializing driver.
     // Maybe we should initialize them in parallel, but that'd break XKAAPI_NGPUS semantic
 
     ////////////////////////////////////////////////
-    // First, figure-out how many drivers we have //
+    // First, load drivers and count their devices //
     ////////////////////////////////////////////////
 
-    int ndrivers = 0;
+    // the host driver is built-in, and always first: its device is the host device
+    static_assert(XKRT_HOST_DRIVER_INDEX == 0);
+    static_assert(XKRT_HOST_DEVICE_UNIQUE_ID == 0);
+    extern driver_t * XKRT_DRIVER_HOST_create_driver(void);
+    if (driver_register(runtime, XKRT_DRIVER_HOST_create_driver(), XKRT_HOST_DRIVER_NAME, NULL, ndevices_requested))
+        LOGGER_FATAL("Could not load the host driver");
 
-    // for each driver
-    for (uint8_t driver_type = 0 ; driver_type < XKRT_DRIVER_TYPE_MAX && runtime->drivers.devices.n < ndevices_requested ; ++driver_type)
+    // then, plugins, while devices are requested
+    for (const std::string & dir : drivers_plugin_dirs(runtime))
     {
-        // if the driver is enabled
-        driver_t * (*creator)(void) = creators[driver_type];
-        conf_driver_t * driver_conf = runtime->conf.drivers.list + driver_type;
-        if (driver_conf->used && creator)
+        LOGGER_INFO("Looking for driver plugins in `%s`", dir.c_str());
+        for (const std::string & file : drivers_plugin_files(dir))
         {
-            // instanciate it
-            driver_t * driver = creator();
-            runtime->drivers.list[driver_type] = driver;
-            if (driver == NULL)
-                continue ;
-            driver->type = (driver_type_t) driver_type;
-
-            // instanciate devices
-            const char * driver_name = driver->f_get_name ? driver->f_get_name() : "(null)";
-            LOGGER_INFO("Loading driver `%s`", driver_name);
-
-            driver->devices.n = 0;
-            if (driver->f_init == NULL || driver->f_init(ndevices_requested - runtime->drivers.devices.n, use_p2p))
+            if (runtime->drivers.devices.n >= ndevices_requested)
+                break ;
+            if (runtime->drivers.n == XKRT_DRIVERS_MAX)
             {
-                LOGGER_WARN("Failed to load");
-                continue ;
+                LOGGER_WARN("Loaded `XKRT_DRIVERS_MAX` = %d drivers, ignoring `%s`", XKRT_DRIVERS_MAX, file.c_str());
+                break ;
             }
-
-            // number of devices for that driver
-            assert(driver->f_get_ndevices_max);
-            unsigned int ndevices_max = driver->f_get_ndevices_max();
-            LOGGER_DEBUG("Driver has up to %u devices", ndevices_max);
-
-            if (ndevices_max == 0)
-                continue ;
-
-            driver->devices.n = (device_driver_id_t) MIN(ndevices_requested - runtime->drivers.devices.n, ndevices_max);
-            assert(driver->devices.n);
-
-            ++ndrivers;
-
-            ////////////////////////////////////////////////////////////////////
-            // create a team with 1 thread per device                         //
-            // each thread then forks a new team of threads on that device    //
-            ////////////////////////////////////////////////////////////////////
-
-            // generate places and global ids
-            team_thread_place_t * places = (team_thread_place_t *) malloc(sizeof(team_thread_place_t) * driver->devices.n);
-            assert(places);
-
-            driver->devices.bitfield = 0;
-
-            for (device_driver_id_t device_driver_id = 0; device_driver_id < driver->devices.n ; ++device_driver_id)
-            {
-                assert(driver->f_device_cpuset);
-                int err = driver->f_device_cpuset(runtime->topology, places + device_driver_id, device_driver_id);
-                if (err)
-                {
-                    LOGGER_WARN("Invalid cpuset returned for device %d - using default cpuset", device_driver_id);
-                    CPU_ZERO(places + device_driver_id);
-                    long nproc = sysconf(_SC_NPROCESSORS_CONF);
-                    for (int i = 0; i < nproc; ++i)
-                        CPU_SET(i, places + device_driver_id);
-                }
-
-                // set the device global id
-                static_assert(XKRT_DRIVER_TYPE_HOST == 0);
-                static_assert(XKRT_HOST_DEVICE_UNIQUE_ID == 0);
-                const device_unique_id_t device_unique_id = runtime->drivers.devices.n++;
-                driver->devices.unique_ids[device_driver_id] = device_unique_id;
-                driver->devices.bitfield |= (1 << device_unique_id);
-            }
-
-            // create the driver team
-            driver->team.desc.args                = driver;
-            driver->team.desc.binding.flags       = XKRT_TEAM_BINDING_FLAG_NONE;
-            driver->team.desc.binding.mode        = XKRT_TEAM_BINDING_MODE_COMPACT;
-            driver->team.desc.binding.nplaces     = driver->devices.n;
-            driver->team.desc.binding.places      = XKRT_TEAM_BINDING_PLACES_EXPLICIT;
-            driver->team.desc.binding.places_list = places;
-            driver->team.desc.master_is_member    = false;
-            driver->team.desc.nthreads            = driver->devices.n;
-            driver->team.desc.routine             = (team_routine_t) driver_thread_main;
-
-            // prepare a barrier, to synchronize devices of that driver
-            if (pthread_barrier_init(&driver->barrier, NULL, driver->devices.n))
-                LOGGER_FATAL("Couldnt initialized pthread_barrier_t");
-        }
-        else
-        {
-            runtime->drivers.list[driver_type] = NULL;
+            driver_load_plugin(runtime, file.c_str(), ndevices_requested);
         }
     }
     assert(runtime->drivers.devices.n <= ndevices_requested);
+
+    for (int i = 0 ; i < runtime->conf.drivers.n ; ++i)
+        if (runtime->driver_get_by_name(runtime->conf.drivers.list[i].name) == NULL)
+            LOGGER_WARN("Driver `%s` of `XKRT_DRIVERS` was not loaded", runtime->conf.drivers.list[i].name);
+
+    // drivers with devices
+    int ndrivers = 0;
+    for (driver_index_t index = 0 ; index < runtime->drivers.n ; ++index)
+        if (runtime->drivers.list[index]->devices.n)
+            ++ndrivers;
 
     // prepare a barrier, to synchronize drivers
     if (pthread_barrier_init(&runtime->drivers.barrier, NULL, ndrivers + 1))
@@ -436,12 +532,11 @@ drivers_init(runtime_t * runtime)
     // Second, init device of each driver         //
     ////////////////////////////////////////////////
 
-    // for each driver
-    for (uint8_t driver_type = 0 ; driver_type < XKRT_DRIVER_TYPE_MAX ; ++driver_type)
+    // for each driver with devices, create a team of thread
+    for (driver_index_t index = 0 ; index < runtime->drivers.n ; ++index)
     {
-        // if the driver is enable, create a team of thread
-        driver_t * driver = runtime->driver_get((driver_type_t) driver_type);
-        if (driver && driver->devices.n)
+        driver_t * driver = runtime->drivers.list[index];
+        if (driver->devices.n)
             runtime->team_create(&driver->team);
     }
 
@@ -468,25 +563,30 @@ drivers_deinit(runtime_t * runtime)
     }
 
     // finalize each driver
-    for (uint8_t driver_type = 0 ; driver_type < XKRT_DRIVER_TYPE_MAX ; ++driver_type)
+    for (driver_index_t index = 0 ; index < runtime->drivers.n ; ++index)
     {
         // join threads
-        driver_t * driver = runtime->drivers.list[driver_type];
-        if (driver && driver->devices.n)
+        driver_t * driver = runtime->drivers.list[index];
+        assert(driver);
+        if (driver->devices.n)
         {
             runtime->team_join(&driver->team);
             free(driver->team.desc.binding.places_list);
         }
 
         // finalize driver
-        if (driver)
-        {
-            if (driver->f_finalize)
-                driver->f_finalize();
-            else
-                LOGGER_WARN("Driver `%u` is missing `f_finalize`", driver_type);
-        }
+        if (driver->f_finalize)
+            driver->f_finalize();
+        else
+            LOGGER_WARN("Driver `%s` is missing `f_finalize`", driver->get_name());
+
+        // the plugin stays mapped (RTLD_NODELETE): its code may still be referenced (atexit handlers...)
+        if (runtime->drivers.handles[index])
+            dlclose(runtime->drivers.handles[index]);
+        runtime->drivers.list[index] = NULL;
+        runtime->drivers.handles[index] = NULL;
     }
+    runtime->drivers.n = 0;
 }
 
 device_t *
@@ -504,7 +604,7 @@ driver_device_get(driver_t * driver, device_driver_id_t device_driver_id)
 void
 driver_t::device_offloader_init(device_t * device)
 {
-    assert(device->driver_type == this->type);
+    assert(device->driver_index == this->index);
 
     /* next thread to use (round robin) */
     device->next_thread = 0;
@@ -527,7 +627,7 @@ driver_t::device_offloader_init_thread(
     device_t * device,
     int tid
 ) {
-    assert(device->driver_type == this->type);
+    assert(device->driver_index == this->index);
     assert(tid >= 0 && tid < XKRT_MAX_THREADS_PER_DEVICE);
     assert(device->tls[tid] == NULL);
 
@@ -577,7 +677,7 @@ driver_t::device_offloader_deinit_thread(
     device_t * device,
     int tid
 ) {
-    assert(device->driver_type == this->type);
+    assert(device->driver_index == this->index);
     device_tls_t * tls = device->tls[tid];
     if (tls == NULL)
         return ;
@@ -598,7 +698,7 @@ driver_device_command_queue_launch_head(
     device_t * device,
     command_queue_t * queue
 ) {
-    assert(driver->type == device->driver_type);
+    assert(driver->index == device->driver_index);
 
     int r = 0;
     xkrt_command_queue_list_counter_t p;
@@ -876,7 +976,7 @@ driver_t::device_command_queue_pending_wait(
     device_t * device,
     command_queue_t * queue
 ) {
-    assert(device->driver_type == this->type);
+    assert(device->driver_index == this->index);
     if (!queue->pending_empty())
     {
         assert(this->f_command_queue_wait_all);
@@ -891,7 +991,7 @@ driver_t::device_command_queue_pending_progress(
     device_t * device,
     command_queue_t * queue
 ) {
-    assert(device->driver_type == this->type);
+    assert(device->driver_index == this->index);
     if (queue->pending_empty())
         return 0;
 

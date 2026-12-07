@@ -34,7 +34,7 @@
 ** knowledge of the CeCILL-C license and that you accept its terms.
 **/
 
-# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_SYCL_ ## N
+# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_SYCL_ ## N
 
 # include <xkrt/runtime.h>
 # include <xkrt/support.h>
@@ -53,16 +53,12 @@
 # include <hwloc/glibc-sched.h>
 
 //  this flag skips sycl/ur and jumps straight to ZE on interfaces that have
-//  poor implementations
-# if XKRT_SUPPORT_ZE
-#  define BYPASS_SYCL 0
-#  if BYPASS_SYCL
-#   include <ze_api.h>
-#   include <xkrt/logger/logger-ze.h>
-#  endif /* BYPASS_SYCL */
-# else
-#  define BYPASS_SYCL 0
-# endif /* XKRT_SUPPORT_ZE */
+//  poor implementations (requires the headers of the Level Zero driver)
+# define BYPASS_SYCL 0
+# if BYPASS_SYCL
+#  include <ze_api.h>
+#  include <xkrt/logger/logger-ze.h>
+# endif /* BYPASS_SYCL */
 
 # include <cassert>
 # include <cstdio>
@@ -142,12 +138,6 @@ XKRT_DRIVER_ENTRYPOINT(init)(
 static void
 XKRT_DRIVER_ENTRYPOINT(finalize)(void)
 {
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "SYCL";
 }
 
 static int
@@ -711,7 +701,7 @@ XKRT_DRIVER_ENTRYPOINT(power_stop)(device_driver_id_t device_driver_id, power_t 
 
 # endif
 
-driver_t *
+static driver_t *
 XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 {
     driver_sycl_t * driver = (driver_sycl_t *) calloc(1, sizeof(driver_sycl_t));
@@ -722,7 +712,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(init);
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
 
     REGISTER(device_create);
@@ -768,5 +757,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 
     return (driver_t *) driver;
 }
+
+XKRT_DRIVER_PLUGIN("sycl", XKRT_DRIVER_ENTRYPOINT(create_driver));
 
 XKRT_NAMESPACE_END

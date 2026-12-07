@@ -238,7 +238,7 @@ runtime_t::command_graph_from_task_dependency_graph(
                 if (format)
                 {
                     const task_format_target_t target = cmd_device
-                        ? driver_type_to_task_format_target(cmd_device->driver_type)
+                        ? cmd_device->driver_index
                         : XKRT_TASK_FORMAT_TARGET_HOST;
 
                     const cgir_command_prog_source_t & src = format->source[target];
@@ -247,11 +247,11 @@ runtime_t::command_graph_from_task_dependency_graph(
                 }
 
                 /* attach the codegen triple to the executing device */
-                if (cmd_device && cmd_device->driver_type != XKRT_DRIVER_TYPE_HOST &&
+                if (cmd_device && cmd_device->driver_index != XKRT_HOST_DRIVER_INDEX &&
                     rec.command.prog.source.type == cgir::COMMAND_PROG_SOURCE_TYPE_LLVMIR &&
                     rec.command.prog.source.content.llvmir.raw != NULL)
                 {
-                    driver_t * driver = this->driver_get(cmd_device->driver_type);
+                    driver_t * driver = this->driver_get(cmd_device->driver_index);
                     if (driver && driver->f_device_get_target)
                     {
                         driver->f_device_get_target(

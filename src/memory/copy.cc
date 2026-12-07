@@ -132,7 +132,7 @@ runtime_t::memory_copy(
     device_t * device = this->device_get(device_unique_id);
     assert(device);
 
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     assert(driver);
 
     /* pick the driver synchronous entrypoint matching the copy direction */
@@ -156,7 +156,7 @@ runtime_t::memory_copy(
 
     if (f_copy == NULL)
         LOGGER_FATAL("Driver `%s` registers no synchronous `copy_%s` entrypoint",
-                xkrt_driver_name(device->driver_type), kind);
+                driver->get_name(), kind);
 
     f_copy((void *) dst_device_addr, (void *) src_device_addr, size);
 }

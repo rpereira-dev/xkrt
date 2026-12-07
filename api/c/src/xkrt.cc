@@ -224,14 +224,33 @@ xkrt_memory_unified_deallocate(
     rt->memory_unified_deallocate(device, ptr, size);
 }
 
-xkrt_driver_t *
-xkrt_driver_get(
-    xkrt_runtime_t * runtime,
-    xkrt_driver_type_t type
+unsigned int
+xkrt_get_ndrivers(
+    xkrt_runtime_t * runtime
 ) {
     assert(runtime);
     runtime_t * rt = (runtime_t *) runtime;
-    return (xkrt_driver_t *) rt->driver_get(type);
+    return rt->drivers.n;
+}
+
+xkrt_driver_t *
+xkrt_driver_get(
+    xkrt_runtime_t * runtime,
+    xkrt_driver_index_t index
+) {
+    assert(runtime);
+    runtime_t * rt = (runtime_t *) runtime;
+    return (xkrt_driver_t *) rt->driver_get(index);
+}
+
+xkrt_driver_t *
+xkrt_driver_get_by_name(
+    xkrt_runtime_t * runtime,
+    const char * name
+) {
+    assert(runtime);
+    runtime_t * rt = (runtime_t *) runtime;
+    return (xkrt_driver_t *) rt->driver_get_by_name(name);
 }
 
 xkrt_device_t *
@@ -252,7 +271,7 @@ xkrt_device_driver_get(
     assert(runtime);
     assert(device);
     device_t * dev = (device_t *) device;
-    return xkrt_driver_get(runtime, dev->driver_type);
+    return xkrt_driver_get(runtime, dev->driver_index);
 }
 
 xkrt_device_driver_id_t
@@ -392,32 +411,32 @@ xkrt_task_current(xkrt_runtime_t * runtime)
 xkrt_team_t *
 xkrt_team_driver_device_get(
     xkrt_runtime_t * runtime,
-    xkrt_driver_type_t type,
+    xkrt_driver_index_t index,
     xkrt_device_driver_id_t device_driver_id
 ) {
     assert(runtime);
     runtime_t * rt = (runtime_t *) runtime;
-    return (xkrt_team_t *) rt->team_get(type, device_driver_id);
+    return (xkrt_team_t *) rt->team_get(index, device_driver_id);
 }
 
 xkrt_team_t *
 xkrt_team_driver_get(
     xkrt_runtime_t * runtime,
-    xkrt_driver_type_t type
+    xkrt_driver_index_t index
 ) {
     assert(runtime);
     runtime_t * rt = (runtime_t *) runtime;
-    return (xkrt_team_t *) rt->team_get(type);
+    return (xkrt_team_t *) rt->team_get(index);
 }
 
 xkrt_team_t *
 xkrt_team_driver_get_any(
     xkrt_runtime_t * runtime,
-    xkrt_driver_type_bitfield_t types
+    xkrt_driver_index_bitfield_t indices
 ) {
     assert(runtime);
     runtime_t * rt = (runtime_t *) runtime;
-    return (xkrt_team_t *) rt->team_get_any(types);
+    return (xkrt_team_t *) rt->team_get_any(indices);
 }
 
 // ---------------------------
@@ -580,7 +599,7 @@ xkrt_task_spawn_with_format_with_accesses(
     device_t * device = rt->device_get(device_unique_id);
     assert(device);
 
-    team_t * team = rt->team_get(device->driver_type, device->driver_id);
+    team_t * team = rt->team_get(device->driver_index, device->driver_id);
     assert(team);
 
     assert((accesses_c == NULL && naccesses == 0) || (accesses_c && naccesses > 0));
@@ -683,7 +702,16 @@ xkrt_driver_get_name(
 ) {
     assert(driver);
     driver_t * drv = (driver_t *) driver;
-    return drv->f_get_name();
+    return drv->get_name();
+}
+
+xkrt_driver_index_t
+xkrt_driver_get_index(
+    xkrt_driver_t * driver
+) {
+    assert(driver);
+    driver_t * drv = (driver_t *) driver;
+    return drv->index;
 }
 
 unsigned int

@@ -83,7 +83,7 @@ device_thread_main_loop(
     // jl_adopt_thread();
 # endif
 
-    driver_t * driver = runtime->driver_get(device->driver_type);
+    driver_t * driver = runtime->driver_get(device->driver_index);
     assert(driver);
 
     task_t * task = NULL;
@@ -207,7 +207,7 @@ device_thread_main(
     unsigned int cpu, node;
     getcpu(&cpu, &node);
     LOGGER_INFO("Starting thread for %s device (device_driver_id=%d, device_unique_id=%d) on cpu %d of node %d",
-            driver->f_get_name(), device_driver_id, device->unique_id, cpu, node);
+            driver->get_name(), device_driver_id, device->unique_id, cpu, node);
 
     // initialize offloader thread to initialize queues
     driver->device_offloader_init_thread(device, thread->tid);

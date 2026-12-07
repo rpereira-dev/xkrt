@@ -55,7 +55,7 @@ main(void)
     xkrt_runtime_t * runtime;
     assert(xkrt_init(&runtime) == 0);
 
-    xkrt_team_t * team = xkrt_team_driver_device_get(runtime, XKRT_DRIVER_TYPE_HOST, 0);
+    xkrt_team_t * team = xkrt_team_driver_device_get(runtime, XKRT_HOST_DRIVER_INDEX, 0);
     xkrt_task_func_t func = task_func;
     void * user_data = NULL;
     const xkrt_access_t accesses[] = {

@@ -249,6 +249,7 @@ CONFIG_VARS=(
     INSTALL_HWLOC HWLOC_BRANCH HWLOC_CONFIGURE_OPTS
     INSTALL_CGIR   CGIR_BRANCH   CGIR_BUILD_TYPE   CGIR_CMAKE_OPTS
     INSTALL_XKRT   XKRT_BRANCH   XKRT_BUILD_TYPE   XKRT_CMAKE_OPTS
+    XKRT_DRIVERS   XKRT_DRIVERS_CMAKE_OPTS
     INSTALL_XKBLAS XKBLAS_BRANCH XKBLAS_BUILD_TYPE XKBLAS_CMAKE_OPTS
     INSTALL_XKOMP  XKOMP_BRANCH  XKOMP_BUILD_TYPE  XKOMP_CMAKE_OPTS
 )
@@ -988,6 +989,16 @@ prompt_cmake_component CGIR cgir "https://github.com/JLESC-Tasking-Group/cgir" r
 step "xkrt  [cmake; depends on hwloc + cgir]"
 prompt_cmake_component XKRT xkrt "https://gitlab.inria.fr/xkaapi/dev-v2" release/latest Release
 
+# xkrt drivers: the plugins of xkrt/drivers/<name>, built against xkrt and installed with it
+XKRT_DRIVERS=""; XKRT_DRIVERS_CMAKE_OPTS=""
+if [[ "$INSTALL_XKRT" == "true" && -d "$REPO_DIR/xkrt/drivers" ]]; then
+    _avail=$(cd "$REPO_DIR/xkrt/drivers" && ls -d -- */ | tr -d / | xargs)
+    XKRT_DRIVERS=$(prompt_value "xkrt drivers to build, among '$_avail' (or Enter to skip)" "${_C_XKRT_DRIVERS:-}")
+    if [[ -n "$XKRT_DRIVERS" ]]; then
+        XKRT_DRIVERS_CMAKE_OPTS=$(prompt_value "Extra cmake flags for the drivers (e.g. -DUSE_NVML=on), or Enter to skip" "${_C_XKRT_DRIVERS_CMAKE_OPTS:-}")
+    fi
+fi
+
 # ── xkblas ────────────────────────────────────────────────────────────────────
 step "xkblas  [cmake; depends on xkrt; parallel to xkomp]"
 _tty "\n"
@@ -1034,6 +1045,7 @@ fi
 _lib_row "hwloc"  "$INSTALL_HWLOC"  "$HWLOC_BRANCH"  "autotools"
 _lib_row "cgir" "$INSTALL_CGIR" "$CGIR_BRANCH" "$CGIR_BUILD_TYPE"
 _lib_row "xkrt"   "$INSTALL_XKRT"   "$XKRT_BRANCH"   "$XKRT_BUILD_TYPE"
+[[ -n "$XKRT_DRIVERS" ]] && _tty "          drivers: %s\n" "$XKRT_DRIVERS"
 _lib_row "xkblas" "$INSTALL_XKBLAS" "$XKBLAS_BRANCH" "$XKBLAS_BUILD_TYPE"
 _lib_row "xkomp"  "$INSTALL_XKOMP"  "$XKOMP_BRANCH"  "$XKOMP_BUILD_TYPE"
 _tty "\n"
@@ -1336,6 +1348,14 @@ if [[ "$INSTALL_XKRT" == "true" ]]; then
             -DCMAKE_INSTALL_PREFIX="$XKRT_INSTALL_DIR" \
             "$REPO_DIR/xkrt"
         make install -j "$(nproc)"
+        # drivers install in the xkrt prefix by default, where xkrt loads them from
+        for _d in $XKRT_DRIVERS; do
+            # shellcheck disable=SC2086
+            cmake -S "$REPO_DIR/xkrt/drivers/$_d" -B "drivers/$_d" $XKRT_DRIVERS_CMAKE_OPTS \
+                -DCMAKE_BUILD_TYPE="$XKRT_BUILD_TYPE" \
+                -DXKRT_DIR="$XKRT_INSTALL_DIR/lib/cmake/XKRT"
+            make -C "drivers/$_d" install -j "$(nproc)"
+        done
         _mark_installed "$XKRT_INSTALL_DIR/.xkrt-installed" "$XKRT_HASH"
     fi
 

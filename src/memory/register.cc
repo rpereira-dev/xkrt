@@ -109,13 +109,11 @@ runtime_t::memory_register(
     # endif /* XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION */
 
     /* register the memory segment in each driver */
-    for (uint8_t driver_id = 0 ; driver_id < XKRT_DRIVER_TYPE_MAX; ++driver_id)
+    for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
     {
-        driver_t * driver = this->driver_get((driver_type_t) driver_id);
-        if (!driver)
-            continue ;
+        driver_t * driver = this->driver_get(index);
         if (!driver->f_memory_host_register)
-            LOGGER_DEBUG("Driver `%u` does not implement memory register", driver_id);
+            LOGGER_DEBUG("Driver `%s` does not implement memory register", driver->get_name());
         else
         {
             # if XKRT_MEMORY_REGISTER_ASSISTED
@@ -133,11 +131,11 @@ runtime_t::memory_register(
                 {
                     ptr  = (void *) p1;
                     size = p2 - p1;
-                    LOGGER_DEBUG("Registering [%lu..%lu] to driver %u", (uintptr_t) ptr, ((uintptr_t) ptr) + size, driver_id);
+                    LOGGER_DEBUG("Registering [%lu..%lu] to driver %s", (uintptr_t) ptr, ((uintptr_t) ptr) + size, driver->get_name());
             # endif /* XKRT_MEMORY_REGISTER_ASSISTED */
 
                     if (driver->f_memory_host_register(ptr, size))
-                        LOGGER_ERROR("Could not register memory for driver `%s`", driver->f_get_name());
+                        LOGGER_ERROR("Could not register memory for driver `%s`", driver->get_name());
 
                     # if XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION
                     if (this->conf.protect_registered_memory_overflow)
@@ -201,13 +199,11 @@ runtime_t::memory_unregister(
     # endif /* XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION */
 
     /* register the memory segment in each driver */
-    for (uint8_t driver_id = 0 ; driver_id < XKRT_DRIVER_TYPE_MAX; ++driver_id)
+    for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
     {
-        driver_t * driver = this->driver_get((driver_type_t) driver_id);
-        if (!driver)
-            continue ;
+        driver_t * driver = this->driver_get(index);
         if (!driver->f_memory_host_unregister)
-            LOGGER_DEBUG("Driver `%u` does not implement memory unregister", driver_id);
+            LOGGER_DEBUG("Driver `%s` does not implement memory unregister", driver->get_name());
         else
         {
             # if XKRT_MEMORY_REGISTER_ASSISTED
@@ -220,11 +216,11 @@ runtime_t::memory_unregister(
             {
                 ptr  = (void *) interval.a;
                 size = interval.length();
-                LOGGER_DEBUG("Unregistering [%lu..%lu] to driver %u", (uintptr_t) ptr, ((uintptr_t) ptr) + size, driver_id);
+                LOGGER_DEBUG("Unregistering [%lu..%lu] to driver %s", (uintptr_t) ptr, ((uintptr_t) ptr) + size, driver->get_name());
             # endif /* XKRT_MEMORY_REGISTER_ASSISTED */
 
                 if (driver->f_memory_host_unregister(ptr, size))
-                    LOGGER_ERROR("Could not unregister memory for driver `%s`", driver->f_get_name());
+                    LOGGER_ERROR("Could not unregister memory for driver `%s`", driver->get_name());
 
                 # if XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION
                 if (this->conf.protect_registered_memory_overflow)

@@ -157,12 +157,12 @@ unsigned int
 runtime_t::get_ndevices_max(void)
 {
     unsigned int count = 1;
-    for (int i = 0 ; i < XKRT_DRIVER_TYPE_MAX ; ++i)
+    for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
     {
-        if (i != XKRT_DRIVER_TYPE_HOST)
+        if (index != XKRT_HOST_DRIVER_INDEX)
         {
-            driver_t * driver = this->driver_get((driver_type_t) i);
-            if (driver && driver->f_get_ndevices_max)
+            driver_t * driver = this->driver_get(index);
+            if (driver->f_get_ndevices_max)
                 count += driver->f_get_ndevices_max();
         }
     }

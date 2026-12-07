@@ -35,7 +35,7 @@
 ** knowledge of the CeCILL-C license and that you accept its terms.
 **/
 
-# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_HIP_ ## N
+# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_HIP_ ## N
 
 # include <xkrt/runtime.h>
 # include <xkrt/support.h>
@@ -261,12 +261,6 @@ XKRT_DRIVER_ENTRYPOINT(finalize)(void)
     if (rs != RSMI_STATUS_SUCCESS)
         LOGGER_FATAL("`rsmi_shut_down` failed");
 
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "HIP";
 }
 
 static int
@@ -1004,24 +998,6 @@ XKRT_DRIVER_ENTRYPOINT(module_get_fn)(
     return fn;
 }
 
-# if XKRT_SUPPORT_NVML
-void
-XKRT_DRIVER_ENTRYPOINT(power_start)(device_driver_id_t device_driver_id, power_t * pwr)
-{
-    (void) device_driver_id;
-    (void) pwr;
-    LOGGER_FATAL("impl me");
-}
-
-void
-XKRT_DRIVER_ENTRYPOINT(power_stop)(device_driver_id_t device_driver_id, power_t * pwr)
-{
-    (void) device_driver_id;
-    (void) pwr;
-    LOGGER_FATAL("impl me");
-}
-
-# endif /* XKRT_SUPPORT_NVML */
 #include <hip/hip_runtime.h>
 
 int
@@ -1069,7 +1045,7 @@ XKRT_DRIVER_ENTRYPOINT(copy_d2d_async)(void * dst, void * src, const size_t size
     return 0;
 }
 
-driver_t *
+static driver_t *
 XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 {
     driver_hip_t * driver = (driver_hip_t *) calloc(1, sizeof(driver_hip_t));
@@ -1080,7 +1056,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(init);
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
 
     REGISTER(device_create);
@@ -1123,14 +1098,11 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(module_unload);
     REGISTER(module_get_fn);
 
-    # if XKRT_SUPPORT_NVML
-    REGISTER(power_start);
-    REGISTER(power_stop);
-    # endif /* XKRT_SUPPORT_NVML */
-
     # undef REGISTER
 
     return (driver_t *) driver;
 }
+
+XKRT_DRIVER_PLUGIN("hip", XKRT_DRIVER_ENTRYPOINT(create_driver));
 
 XKRT_NAMESPACE_END

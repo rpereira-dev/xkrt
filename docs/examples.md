@@ -146,7 +146,7 @@ int main(int argc, char ** argv) {
                 [] (runtime_t * runtime, device_t * device, task_t * task,
                     queue_t * queue, command_t * command,
                     queue_command_list_counter_t event) {
-                    driver_t * driver = runtime->driver_get(device->driver_type);
+                    driver_t * driver = runtime->driver_get(device->driver_index);
                     const driver_module_fn_t * fn = nullptr; // your kernel function
                     driver->f_kernel_launch(queue, event, fn,
                         1,1,1, 1,1,1, 0, NULL, 0);

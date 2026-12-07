@@ -54,6 +54,11 @@ target_link_libraries(${HEAT_NAME} PRIVATE ${XKRT_LIBRARIES})
 if(NOT (USE_CUDA OR USE_SYCL OR USE_ZE OR USE_HIP))
     message(FATAL_ERROR "At least one of USE_CUDA, USE_SYCL, USE_ZE or USE_HIP must be enabled.")
 endif()
+target_compile_definitions(${HEAT_NAME} PRIVATE
+    HEAT_USE_CUDA=$<BOOL:${USE_CUDA}>
+    HEAT_USE_ZE=$<BOOL:${USE_ZE}>
+    HEAT_USE_HIP=$<BOOL:${USE_HIP}>
+)
 
 # Cuda kernels
 if (USE_CUDA)

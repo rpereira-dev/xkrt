@@ -55,55 +55,6 @@
 
 XKRT_NAMESPACE_BEGIN
 
-task_format_target_t
-driver_type_to_task_format_target(driver_type_t driver_type)
-{
-    switch (driver_type)
-    {
-        # define CASE(X)                            \
-            case (XKRT_DRIVER_TYPE_##X):            \
-                return XKRT_TASK_FORMAT_TARGET_##X; \
-
-        CASE(HOST)
-        CASE(CUDA)
-        CASE(ZE)
-        CASE(CL)
-        CASE(HIP)
-        CASE(SYCL)
-
-        # undef CASE
-
-        default:
-            LOGGER_FATAL("Invalid device driver type");
-            return XKRT_TASK_FORMAT_TARGET_MAX;
-    }
-}
-
-static inline driver_type_t
-task_format_target_to_driver_type(task_format_target_t fmt)
-{
-    switch (fmt)
-    {
-        # define CASE(X)                        \
-            case (XKRT_TASK_FORMAT_TARGET_##X): \
-                return XKRT_DRIVER_TYPE_##X;    \
-                break ;
-
-        CASE(HOST)
-        CASE(CUDA)
-        CASE(ZE)
-        CASE(CL)
-        CASE(HIP)
-        CASE(SYCL)
-
-        # undef CASE
-
-        default:
-            LOGGER_FATAL("Invalid task format target");
-            return XKRT_DRIVER_TYPE_MAX;
-    }
-}
-
 /////////////////////
 // TASK SUBMISSION //
 /////////////////////
@@ -130,10 +81,9 @@ runtime_task_enqueue_device(
         if (format->suggest)
         {
             task_format_target_t fmt_target = format->suggest(task);
-            if (fmt_target != XKRT_TASK_FORMAT_TARGET_NO_SUGGEST)
+            if (fmt_target != XKRT_TASK_FORMAT_TARGET_NO_SUGGEST && fmt_target < runtime->drivers.n)
             {
-                driver_type_t driver_type = task_format_target_to_driver_type(fmt_target);
-                device_unique_id_bitfield_t suggested_devices = runtime->devices_get(driver_type);
+                device_unique_id_bitfield_t suggested_devices = runtime->devices_get(fmt_target);
                 if (devices_bitfield & suggested_devices)
                     devices_bitfield &= suggested_devices;
             }
@@ -629,7 +579,7 @@ task_execute(
             task_format_target_t targetfmt;
             if (device)
             {
-                targetfmt = driver_type_to_task_format_target(device->driver_type);
+                targetfmt = device->driver_index;
                 if (format->f[targetfmt] == NULL)
                     targetfmt = XKRT_TASK_FORMAT_TARGET_HOST;
             }

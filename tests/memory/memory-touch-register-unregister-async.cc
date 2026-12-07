@@ -51,7 +51,7 @@ main(int argc, char ** argv)
     if (runtime.init())
         LOGGER_FATAL("ERROR INIT");
 
-    driver_t * driver = runtime.driver_get(XKRT_DRIVER_TYPE_HOST);
+    driver_t * driver = runtime.driver_get(XKRT_HOST_DRIVER_INDEX);
     assert(driver);
 
     std::mt19937 rng(std::random_device{}());

@@ -48,15 +48,8 @@ xkoption(USE_STATS    "Whether to compile the built-in stat system." OFF)
 xkoption(USE_JULIA    "Link with Julia to attach threads (needed for running host tasks from Julia)" OFF)
 xkoption(USE_CAIRO    "Use Cairo to generate images (memory-tree debugging purposes mostly)." OFF)
 
-# Drivers options
-xkoption(USE_CL       "Whether to build the OpenCL driver." OFF)
-xkoption(USE_CUDA     "Whether to build the CUDA driver." OFF)
-xkoption(USE_HIP      "Whether to build the HIP driver." OFF)
-xkoption(USE_NVML     "Use Nvidia's NVML management library." OFF)
-xkoption(USE_SYCL     "Whether to build the SYCL driver." OFF)
-xkoption(USE_ZE       "Whether to build the Level Zero driver." OFF)
-xkoption(USE_ZES      "Use Intel's ZES management library." OFF)
-xkoption(USE_ZE_SYCL_INTEROP "Enable the compilation of SYCL interop with Level Zero driver" OFF)
+# Where XKRT looks for driver plugins, relative to its library directory (see drivers/)
+set(XKRT_DRIVERS_DIR "xkrt/drivers")
 
 if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(DEBUG_BUILD ON)
@@ -82,6 +75,7 @@ SET(SOURCE_FILES
     ${CMAKE_SOURCE_DIR}/src/driver.cc
     ${CMAKE_SOURCE_DIR}/src/driver/device.cc
     ${CMAKE_SOURCE_DIR}/src/driver/driver.cc
+    ${CMAKE_SOURCE_DIR}/src/driver/driver_host.cc
     ${CMAKE_SOURCE_DIR}/src/driver/queue.cc
     ${CMAKE_SOURCE_DIR}/src/driver/tuning.cc
     ${CMAKE_SOURCE_DIR}/src/file/readwrite.cc
@@ -141,6 +135,7 @@ set(XKRT_TARGETS ${XKRT})
 
 # C++
 target_link_libraries(xkrt PUBLIC stdc++)
+target_compile_features(${XKRT} PUBLIC cxx_std_20)
 
 # CGIR
 find_package(CGIR REQUIRED)
@@ -159,101 +154,8 @@ target_link_libraries(${XKRT} PRIVATE Threads::Threads)
 find_package(hwloc REQUIRED)
 target_link_libraries(${XKRT} PRIVATE hwloc::hwloc)
 
-# XKRT-T tooling interface needs libdl to dlopen tools passed through XKRT_TOOL_PATH
-if (USE_TOOLS)
-    target_link_libraries(${XKRT} PRIVATE ${CMAKE_DL_LIBS})
-endif()
-
-# Host driver
-add_library(${XKRT}_driver_host SHARED src/driver/driver_host.cc)
-target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_host)
-list(APPEND XKRT_TARGETS ${XKRT}_driver_host)
-
-# CUDA
-if (USE_CUDA)
-
-    find_package(CUDAToolkit REQUIRED)
-
-    add_library(${XKRT}_driver_cu SHARED src/driver/driver_cu.cc)
-    target_link_libraries(${XKRT}_driver_cu PRIVATE hwloc::hwloc CUDA::cudart CUDA::cuda_driver CUDA::cublas CUDA::cusparse CUDA::cusolver)
-    target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_cu)
-    list(APPEND XKRT_TARGETS ${XKRT}_driver_cu)
-
-    # # build driver_cu.cc with nvcc, so nvcc generates its header file
-    # enable_language(CUDA)
-    # set_source_files_properties(src/driver/driver_cu.cc PROPERTIES LANGUAGE CUDA)
-    # # set_source_files_properties(src/driver/driver_cu.cc PROPERTIES COMPILE_OPTIONS "-allow-unsupported-compiler;--compiler-bindir=${CMAKE_CXX_COMPILER}")
-    # set_target_properties(${XKRT}_driver_cu PROPERTIES CUDA_ARCHITECTURES "70") # ;61;70;72;75;80;86;89;90")
-
-endif()
-
-# HIP
-if (USE_HIP)
-
-    add_library(${XKRT}_driver_hip SHARED src/driver/driver_hip.cc)
-    target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_hip)
-
-    find_package(hip     REQUIRED)
-    find_package(hipblas REQUIRED)
-    target_link_libraries(${XKRT}_driver_hip PRIVATE hwloc::hwloc hip::host roc::hipblas)
-
-    find_package(RSMI    REQUIRED)
-    include_directories("${RSMI_INCLUDE_DIRS}")
-    target_link_libraries(${XKRT}_driver_hip PRIVATE ${RSMI_LIBRARIES})
-
-    list(APPEND XKRT_TARGETS ${XKRT}_driver_hip)
-
-endif()
-
-# Level Zero
-if (USE_ZE)
-    find_package(ZE REQUIRED)
-    add_library(${XKRT}_driver_ze SHARED src/driver/driver_ze.cc)
-    target_link_libraries(${XKRT}_driver_ze PRIVATE hwloc::hwloc ZE::ZE)
-    target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_ze)
-    list(APPEND XKRT_TARGETS ${XKRT}_driver_ze)
-endif()
-
-# SYCL / ZE_SYCL_INTEROP
-if (USE_SYCL OR USE_ZE_SYCL_INTEROP)
-    find_package(SYCL REQUIRED)
-    include_directories(${SYCL_INCLUDE_DIRS})
-endif()
-
-if (USE_SYCL)
-    add_library(${XKRT}_driver_sycl SHARED src/driver/driver_sycl.cc)
-    target_link_libraries( ${XKRT}_driver_sycl PRIVATE ${SYCL_LIBRARIES} -fsycl)
-    target_compile_options(${XKRT}_driver_sycl PRIVATE -fsycl)
-    target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_sycl)
-    list(APPEND XKRT_TARGETS ${XKRT}_driver_sycl)
-endif()
-
-if (USE_ZE_SYCL_INTEROP)
-    target_link_libraries( ${XKRT}_driver_ze PRIVATE ${SYCL_LIBRARIES} -fsycl)
-    target_compile_options(${XKRT}_driver_ze PRIVATE -fsycl)
-endif()
-
-# OpenCL
-if (USE_CL)
-    find_package(CL REQUIRED)
-    include_directories("${CL_INCLUDE_DIRS}")
-
-    add_library(${XKRT}_driver_cl SHARED src/driver/driver_cl.cc)
-    target_link_libraries(${XKRT} PRIVATE ${XKRT}_driver_cl ${CL_LIBRARIES})
-    list(APPEND XKRT_TARGETS ${XKRT}_driver_cl)
-endif()
-
-# NVML
-if (USE_NVML)
-    find_package(NVML REQUIRED)
-    include_directories("${NVML_INCLUDE_DIRS}")
-    target_link_libraries(${XKRT} PRIVATE ${NVML_LIBRARIES})
-endif()
-
-# ZES (Intel energy)
-if (USE_ZES)
-    # nothing to do, but must USE_ZE to have any effects
-endif()
+# libdl, to load driver plugins and tools (XKRT_TOOL_PATH)
+target_link_libraries(${XKRT} PRIVATE ${CMAKE_DL_LIBS})
 
 # Cairo
 if (USE_CAIRO)
@@ -296,9 +198,6 @@ if (STRICT)
         -Wno-unused-function
         -Wno-unused-parameter
     )
-    if (${CUDA_DRIVER_FOUND})
-        target_compile_options(${XKRT}_driver_cu PRIVATE -Wall -Wextra -Wundef)
-    endif()
 endif()
 
 # JULIA
@@ -358,6 +257,8 @@ configure_package_config_file(
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/XKRTConfig.cmake"
+    "${CMAKE_SOURCE_DIR}/cmake/XKRTDriver.cmake"
+    "${CMAKE_SOURCE_DIR}/cmake/Findhwloc.cmake"
     DESTINATION lib/cmake/XKRT
 )
 

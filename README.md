@@ -63,11 +63,11 @@ See the `CMakeLists.txt` file for all available options.
 # with support for only the host driver and debug modes, typically for developing on local machines with no GPUs
 CC=clang CXX=clang++ cmake -DUSE_STATS=on -DCMAKE_BUILD_TYPE=Debug ..
 
-# with support for Cuda
-CC=clang CXX=clang++ CMAKE_PREFIX_PATH=$CUDA_PATH:$CMAKE_PREFIX_PATH cmake -DUSE_CUDA=on ..
+# with all optimization
+CC=clang CXX=clang++ cmake -DUSE_SHUT_UP=on -DENABLE_HEAVY_DEBUG=off -DCMAKE_BUILD_TYPE=Release ..
 
-# with support for Cuda and all optimization
-CC=clang CXX=clang++ CMAKE_PREFIX_PATH=$CUDA_PATH:$CMAKE_PREFIX_PATH cmake -DUSE_CUDA=on -DUSE_SHUT_UP=on -DENABLE_HEAVY_DEBUG=off -DCMAKE_BUILD_TYPE=Release ..
+# then, once xkrt is installed, its drivers (here, Cuda) - see docs/building.md
+CC=clang CXX=clang++ CMAKE_PREFIX_PATH=$CUDA_PATH:$CMAKE_PREFIX_PATH cmake -S ../drivers/cuda -B cuda && cmake --build cuda --target install
 ```
 
 # Available environment variable

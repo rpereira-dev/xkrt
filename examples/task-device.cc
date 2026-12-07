@@ -82,7 +82,7 @@ main(int argc, char ** argv)
                     command_t * command,
                     queue_command_list_counter_t event
                 ) {
-                    driver_t * driver = runtime->driver_get(device->driver_type);
+                    driver_t * driver = runtime->driver_get(device->driver_index);
                     const driver_module_fn_t * fn = nullptr; // TODO: the kernel function (e.g., a CUfunction)
                     const unsigned int gx = 1, gy = 1, gz = 1;
                     const unsigned int bx = 1, by = 1, bz = 1;

@@ -76,7 +76,7 @@ typedef enum    command_flag_t
     COMMAND_FLAG_POOLED         = (1 << 3),
 
     /* if the driver should time the command's execution and report it (see
-     * src/driver/tuning.hpp): the command runs while a graph is recorded for
+     * xkrt/driver/tuning.hpp): the command runs while a graph is recorded for
      * the `critical-path` pass, and its duration goes to its recorded copy.
      * Set on the executed command only, never on the recorded one. */
     COMMAND_FLAG_MEASURE        = (1 << 4),
@@ -136,7 +136,7 @@ struct command_t : cgir::command_t
     } order;
 
 # if XKRT_SUPPORT_AUTOTUNING
-    /* Auto-tuning state (src/driver/tuning.hpp), owned by the tuning module */
+    /* Auto-tuning state (xkrt/driver/tuning.hpp), owned by the tuning module */
     struct {
         /* per choice kind (tuning::choice_kind_t): the command's membership
          * in the choice's pool (a tuning::member_t), until it adopts the

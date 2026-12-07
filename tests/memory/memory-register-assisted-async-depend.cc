@@ -53,7 +53,7 @@ main(void)
     // requires GPUs: distribute_async() targets the (non-host) devices
     XKRT_TEST_SKIP_IF_NO_GPU(runtime);
 
-    team_t * team = runtime.team_get(XKRT_DRIVER_TYPE_HOST);
+    team_t * team = runtime.team_get(XKRT_HOST_DRIVER_INDEX);
     assert(team);
 
     const size_t size = 10000;

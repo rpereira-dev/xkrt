@@ -39,7 +39,7 @@
 # include <xkrt/driver/device.hpp>
 # include <xkrt/thread/team.h>
 
-# include "tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
 
 XKRT_NAMESPACE_USE;
 

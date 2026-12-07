@@ -48,7 +48,6 @@
 # include <xkrt/consts.h>
 # include <xkrt/types.h>
 # include <xkrt/driver/device.hpp>
-# include <xkrt/driver/driver-type.h>
 # include <xkrt/driver/queue.h>
 # include <xkrt/logger/metric.h>
 # include <xkrt/logger/todo.h>
@@ -61,8 +60,11 @@ XKRT_NAMESPACE_BEGIN
 
 typedef struct  driver_t
 {
-    /* type */
-    driver_type_t type;
+    /* name, from the driver's plugin (driver_plugin_t::name) */
+    const char * name;
+
+    /* index in runtime_t::drivers.list */
+    driver_index_t index;
 
     /* driver team */
     team_t team;
@@ -90,11 +92,11 @@ typedef struct  driver_t
 
     } devices;
 
-    /* Return the driver name or null */
+    /* Return the driver name */
     inline const char *
-    get_name(void)
+    get_name(void) const
     {
-        return this->f_get_name ? this->f_get_name() : NULL;
+        return this->name;
     }
 
     /////////////////////////////////////
@@ -104,7 +106,6 @@ typedef struct  driver_t
     ///////////////////////
     //  DRIVER META DATA //
     ///////////////////////
-    const char   *(*f_get_name)(void);          /* name of the driver (human-readable) */
     unsigned int (*f_get_ndevices_max)(void);   /* return the number of devices available to the driver */
 
     ///////////////////////
@@ -318,13 +319,58 @@ typedef struct  driver_t
 extern "C"
 device_t * driver_device_get(driver_t * driver, device_unique_id_t driver_device_id);
 
-/* one function per task per driver */
-static_assert((uint8_t)XKRT_DRIVER_TYPE_MAX <= (uint8_t) XKRT_TASK_FORMAT_TARGET_MAX);
+/////////////
+// PLUGINS //
+/////////////
+
+/* Version of the interface between XKRT and its drivers: bump it on any change
+ * of what they share (layout of driver_t, device_t, command_queue_t, ...
+ * semantics of an entry point) */
+# define XKRT_DRIVER_ABI_VERSION 1
+
+/* A driver plugin is a shared library that defines its entry point with
+ * XKRT_DRIVER_PLUGIN. On initialization, XKRT loads the plugins found in the
+ * directories of XKRT_DRIVERS_PATH, then in `xkrt/drivers` next to libxkrt.so */
+typedef struct  driver_plugin_t
+{
+    /* how the plugin was compiled: XKRT only loads a plugin compiled like itself */
+    uint32_t abi_version;
+    uint32_t sizeof_driver;
+    uint32_t sizeof_device;
+    uint32_t sizeof_command_queue;
+    uint32_t sizeof_command;
+
+    /* name of the driver (e.g. "cuda"), unique among loaded drivers */
+    const char * name;
+
+    /* return a new driver */
+    driver_t * (*create)(void);
+
+}               driver_plugin_t;
+
+# define XKRT_DRIVER_PLUGIN_SYMBOL "xkrt_driver_plugin"
+
+/* Define the entry point of the plugin of the driver `NAME`, created by `CREATE` */
+# define XKRT_DRIVER_PLUGIN(NAME, CREATE)                           \
+    extern "C" __attribute__((visibility("default")))               \
+    const XKRT_NAMESPACE::driver_plugin_t xkrt_driver_plugin = {    \
+        XKRT_DRIVER_ABI_VERSION,                                    \
+        sizeof(XKRT_NAMESPACE::driver_t),                           \
+        sizeof(XKRT_NAMESPACE::device_t),                           \
+        sizeof(XKRT_NAMESPACE::command_queue_t),                    \
+        sizeof(XKRT_NAMESPACE::command_t),                          \
+        NAME,                                                       \
+        CREATE                                                      \
+    }
 
 typedef struct  drivers_t
 {
-    /* list of drivers */
-    driver_t * list[XKRT_DRIVER_TYPE_MAX];
+    /* loaded drivers, by index in [0, n[ - the host driver first */
+    driver_t * list[XKRT_DRIVERS_MAX];
+    driver_index_t n;
+
+    /* dlopen handle of the plugin of each driver (NULL for built-in drivers) */
+    void * handles[XKRT_DRIVERS_MAX];
 
     /* a barrier to synchronize enabled driver (of 'n' + 1 threads) */
     pthread_barrier_t barrier;

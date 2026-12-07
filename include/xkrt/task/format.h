@@ -39,9 +39,9 @@
  * @file xkrt_task_format.h
  * @brief Defines structures and functions for managing task formats and their targets.
  *
- * This header file provides the definitions for different task execution targets
- * (like HOST, CUDA, ZE, etc.), structures to hold task functions for these
- * targets, and mechanisms to manage a collection of task formats.
+ * This header file provides the definitions for task execution targets,
+ * structures to hold task functions for these targets, and mechanisms to
+ * manage a collection of task formats.
  */
 
 #ifndef __XKRT_TASK_FORMAT_H__
@@ -49,28 +49,25 @@
 
 # include <stdint.h>
 
+# include <xkrt/consts.h>
+
 /* Shared (C-compatible) source-code descriptor, also used by CGIR's
  * `command_prog_t`. See `cgir/prog-source.h`. */
 # include <cgir/prog-source.h>
 
 /**
- * @enum xkrt_task_format_target_t
- * @brief Enumerates the possible execution targets for a task.
+ * @typedef xkrt_task_format_target_t
+ * @brief The execution target of a task implementation: the index of the
+ * driver it runs on (::xkrt_driver_index_t).
  *
- * This enumeration defines the different types of hardware or execution
- * environments where a task can be launched.
+ * Drivers are loaded at run time, so only the host has a fixed target; the
+ * target of any other driver is its index once loaded (e.g.,
+ * `runtime.driver_get_by_name("cuda")->index`).
  */
-typedef enum    xkrt_task_format_target_t
-{
-    XKRT_TASK_FORMAT_TARGET_HOST  = 0, /**< CPU/Host execution target. */
-    XKRT_TASK_FORMAT_TARGET_CUDA  = 1, /**< NVIDIA CUDA execution target. */
-    XKRT_TASK_FORMAT_TARGET_ZE    = 2, /**< Intel Level Zero (oneAPI) execution target. */
-    XKRT_TASK_FORMAT_TARGET_CL    = 3, /**< OpenCL execution target. */
-    XKRT_TASK_FORMAT_TARGET_HIP   = 4, /**< AMD HIP execution target. */
-    XKRT_TASK_FORMAT_TARGET_SYCL  = 5, /**< SYCL execution target. */
-    XKRT_TASK_FORMAT_TARGET_MAX   = 6  /**< Marker for the total number of targets. */
+typedef xkrt_driver_index_t xkrt_task_format_target_t;
 
-}               xkrt_task_format_target_t;
+# define XKRT_TASK_FORMAT_TARGET_HOST XKRT_HOST_DRIVER_INDEX  /**< CPU/Host execution target. */
+# define XKRT_TASK_FORMAT_TARGET_MAX  XKRT_DRIVERS_MAX        /**< Marker for the total number of targets. */
 
 /**
  * @def XKRT_TASK_FORMAT_TARGET_NO_SUGGEST

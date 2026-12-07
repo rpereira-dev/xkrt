@@ -245,18 +245,13 @@ A **driver** (`driver_t`) abstracts a device backend. Each driver provides funct
 - Module loading (for compiled kernels)
 - Energy monitoring
 
-Supported driver types:
+The host driver is part of `libxkrt.so`. Device drivers are plugins, built and installed independently of XKRT (`drivers/<name>/`, see [Building](#building-drivers)), that XKRT loads at initialization. A plugin exports its name and constructor with `XKRT_DRIVER_PLUGIN` (see `<xkrt/driver/driver.h>`).
 
-| Driver type | Description |
-|-------------|-------------|
-| `XKRT_DRIVER_TYPE_HOST` | Host CPU (always present). |
-| `XKRT_DRIVER_TYPE_CUDA` | NVIDIA GPUs via CUDA Driver API. |
-| `XKRT_DRIVER_TYPE_HIP` | AMD GPUs via ROCm HIP. |
-| `XKRT_DRIVER_TYPE_ZE` | Intel GPUs via Level Zero. |
-| `XKRT_DRIVER_TYPE_SYCL` | SYCL-compatible devices. |
-| `XKRT_DRIVER_TYPE_CL` | OpenCL devices. |
-
-Drivers are compiled as separate shared libraries (`libxkrt_driver_cu.so`, `libxkrt_driver_hip.so`, etc.) and loaded at runtime.
+Loaded drivers have an index, in load order, and a name:
+- the host is always index `XKRT_HOST_DRIVER_INDEX` (0), named `"host"`.
+- `runtime->driver_get(index)` for `index < runtime->drivers.n` iterates over all drivers.
+- `runtime->driver_get_by_name("cuda")` returns a driver, or `NULL` if it is not loaded.
+- task formats have a routine per driver index, `format.f[driver->index]`.
 
 ---
 
@@ -277,6 +272,7 @@ Key compile-time constants defined in `include/xkrt/consts.h`:
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `XKRT_DEVICES_MAX` | 16 | Maximum number of devices in total. |
+| `XKRT_DRIVERS_MAX` | 8 | Maximum number of loaded drivers, host included. |
 | `XKRT_DEVICE_MEMORIES_MAX` | 1 | Maximum memory banks per device. |
 | `XKRT_THREAD_MAX_MEMORY` | 4 GB | Per-thread task stack size. |
 | `XKRT_TASK_MAX_ACCESSES` | 1024 | Maximum data accesses per task. |

@@ -983,33 +983,32 @@ runtime_t::team_critical_end(team_t * team)
 }
 
 team_t *
-runtime_t::team_get(const driver_type_t type, const device_driver_id_t device_driver_id)
+runtime_t::team_get(const driver_index_t index, const device_driver_id_t device_driver_id)
 {
-    driver_t * driver = this->driver_get(type);
+    driver_t * driver = this->driver_get(index);
     assert(driver);
 
     return driver->devices.teams + device_driver_id;
 }
 
 team_t *
-runtime_t::team_get(const driver_type_t type)
+runtime_t::team_get(const driver_index_t index)
 {
-    driver_t * driver = this->driver_get(type);
+    driver_t * driver = this->driver_get(index);
     assert(driver);
 
     return &driver->team;
 }
 
 team_t *
-runtime_t::team_get_any(const driver_type_bitfield_t types)
+runtime_t::team_get_any(const driver_index_bitfield_t indices)
 {
-    for (uint8_t i = 0 ; i < XKRT_DRIVER_TYPE_MAX ; ++i)
+    for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
     {
-        if (types & (1 << i))
+        if (indices & (1 << index))
         {
-            driver_type_t type = (driver_type_t) i;
-            driver_t * driver = this->driver_get(type);
-            if (driver && driver->team.priv.nthreads)
+            driver_t * driver = this->driver_get(index);
+            if (driver->team.priv.nthreads)
                 return &driver->team;
         }
     }
