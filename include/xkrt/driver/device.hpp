@@ -42,7 +42,6 @@
 # include <stdint.h>    /* uint64_t */
 
 # include <xkrt/conf/conf.h>
-# include <xkrt/driver/driver-type.h>
 # include <xkrt/driver/queue.h>
 # include <xkrt/logger/todo.h>
 # include <xkrt/memory/allocator/freelist.hpp>
@@ -117,8 +116,8 @@ typedef struct  device_t
     /* the conf */
     conf_device_t * conf;
 
-    /* the driver type in [0..XKRT_DRIVER_TYPE_MAX[ */
-    driver_type_t driver_type;
+    /* index of the device's driver in [0..XKRT_DRIVERS_MAX[ */
+    driver_index_t driver_index;
 
     /* driver device id in [0..ndevices_for_device] */
     device_driver_id_t driver_id;

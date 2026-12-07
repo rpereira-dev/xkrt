@@ -36,7 +36,7 @@
 
 /* see https://oneapi-src.github.io/level-zero-spec/level-zero/latest/core/api.html */
 
-# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_ZE_ ## N
+# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_ZE_ ## N
 
 # include <xkrt/conf/conf.h>
 # include <xkrt/driver/device.hpp>
@@ -98,7 +98,7 @@ struct {
     ze_result_t (*zexDriverReleaseImportedPointer)(ze_driver_handle_t hDriver, void *ptr);
 } ext[XKRT_ZE_MAX_DRIVERS];
 
-# if XKRT_SUPPORT_ZES
+# if XKRT_DRIVER_ZE_USE_ZES
 // ze sysman
 static uint32_t                 zes_n_drivers;
 static zes_driver_handle_t      zes_drivers[XKRT_ZE_MAX_DRIVERS];
@@ -171,7 +171,7 @@ void convert_zes_device_to_ze_device(void)
     }
 }
 
-# endif /* XKRT_SUPPORT_ZES */
+# endif /* XKRT_DRIVER_ZE_USE_ZES */
 
 // see `ZE_FLAT_DEVICE_HIERARCHY` env variable
 static int
@@ -209,7 +209,7 @@ XKRT_DRIVER_ENTRYPOINT(init)(
     assert(ze_n_drivers < sizeof(ze_drivers) / sizeof(*ze_drivers));
     ZE_SAFE_CALL(zeDriverGet(&ze_n_drivers, ze_drivers));
 
-    # if XKRT_SUPPORT_ZES
+    # if XKRT_DRIVER_ZE_USE_ZES
     zes_init_flags_t zes_flags = ZES_INIT_FLAG_PLACEHOLDER;
     ZE_SAFE_CALL(zesInit(zes_flags));
 
@@ -217,7 +217,7 @@ XKRT_DRIVER_ENTRYPOINT(init)(
     assert(ze_n_drivers == zes_n_drivers);
 
     ZE_SAFE_CALL(zesDriverGet(&zes_n_drivers, zes_drivers));
-    # endif /* XKRT_SUPPORT_ZES */
+    # endif /* XKRT_DRIVER_ZE_USE_ZES */
 
     // get all device handles per driver
     for (unsigned int ze_driver_id = 0 ; ze_driver_id < ze_n_drivers && n_devices < ndevices_requested ; ++ze_driver_id)
@@ -241,7 +241,7 @@ XKRT_DRIVER_ENTRYPOINT(init)(
         ZE_SAFE_CALL(zeDeviceGet(ze_driver, &ze_n_devices[ze_driver_id], NULL));
         ZE_SAFE_CALL(zeDeviceGet(ze_driver, &ze_n_devices[ze_driver_id], ze_devices[ze_driver_id]));
 
-        # if XKRT_SUPPORT_ZES
+        # if XKRT_DRIVER_ZE_USE_ZES
         // TODO: assuming that ze driver id == zes driver id, which is probably wrong, but fuck off honestly
         unsigned int zes_driver_id = ze_driver_id;
         zes_driver_handle_t zes_driver = zes_drivers[zes_driver_id];
@@ -249,12 +249,12 @@ XKRT_DRIVER_ENTRYPOINT(init)(
         // no choice but to get all zes device handle, as mapping differs...
         ZE_SAFE_CALL(zesDeviceGet(zes_driver, &zes_n_devices[zes_driver_id], NULL));
         ZE_SAFE_CALL(zesDeviceGet(zes_driver, &zes_n_devices[zes_driver_id], zes_devices[zes_driver_id]));
-        # endif /* XKRT_SUPPORT_ZES */
+        # endif /* XKRT_DRIVER_ZE_USE_ZES */
 
         // sycl interop
-        # if XKRT_SUPPORT_ZE_SYCL_INTEROP
+        # if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
         sycl::platform platform = sycl::make_platform<sycl::backend::ext_oneapi_level_zero>(ze_driver);
-        # endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
+        # endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
 
         // create xkrt devices
         uint32_t n = MIN(ndevices_requested - n_devices, ze_n_devices[ze_driver_id]);
@@ -288,23 +288,23 @@ XKRT_DRIVER_ENTRYPOINT(init)(
             device->ze.memory.count = MIN(device->ze.memory.count, XKRT_DEVICE_MEMORIES_MAX);
             ZE_SAFE_CALL(zeDeviceGetMemoryProperties(device->ze.handle, &device->ze.memory.count, device->ze.memory.properties));
 
-            # if XKRT_SUPPORT_ZE_SYCL_INTEROP
+            # if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
             // sycl interop
             device->sycl.device = sycl::ext::oneapi::level_zero::detail::make_device(platform, (ur_native_handle_t) ze_device);
 
             sycl::ext::oneapi::level_zero::ownership ownership = sycl::ext::oneapi::level_zero::ownership::keep;
             sycl::backend_input_t<sycl::backend::ext_oneapi_level_zero, sycl::context> InteropContextInput{device->ze.context, std::vector<sycl::device>(1, device->sycl.device), ownership};
             device->sycl.context = sycl::make_context<sycl::backend::ext_oneapi_level_zero>(InteropContextInput);
-            # endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
+            # endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
 
             if (n_devices == ndevices_requested)
                 break ;
         }
     }
 
-    # if XKRT_SUPPORT_ZES
+    # if XKRT_DRIVER_ZE_USE_ZES
     convert_zes_device_to_ze_device();
-    # endif /* XKRT_SUPPORT_ZES */
+    # endif /* XKRT_DRIVER_ZE_USE_ZES */
 
     return 0;
 }
@@ -353,12 +353,6 @@ XKRT_DRIVER_ENTRYPOINT(finalize)(void)
         ZE_SAFE_CALL(zeContextDestroy(ze_contextes[i]));
 
     free(DEVICES);
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "ZE";
 }
 
 static unsigned int
@@ -901,7 +895,7 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_create)(
         )
     );
 
-    # if XKRT_SUPPORT_ZE_SYCL_INTEROP
+    # if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
     sycl::ext::oneapi::level_zero::ownership ownership = sycl::ext::oneapi::level_zero::ownership::keep;
     sycl::backend_input_t<sycl::backend::ext_oneapi_level_zero, sycl::queue> InteropQueueInput{queue->ze.command.list, device->sycl.device, ownership};
     sycl::queue sycl_queue = sycl::make_queue<sycl::backend::ext_oneapi_level_zero>(
@@ -910,7 +904,7 @@ XKRT_DRIVER_ENTRYPOINT(command_queue_create)(
     );
 
     new (&queue->sycl.queue) sycl::queue(sycl_queue);
-    # endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
+    # endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
 
     # endif
 
@@ -1064,7 +1058,7 @@ XKRT_DRIVER_ENTRYPOINT(memory_device_deallocate)(device_driver_id_t device_drive
 // TODO
 //
 // WARNING 1
-//  If built with `XKRT_SUPPORT_ZES` - then 2 memory areas will be reported (the HBM of each tile) - whatever the `ZE_FLAT_DEVICE_HIERARCHY`
+//  If built with `XKRT_DRIVER_ZE_USE_ZES` - then 2 memory areas will be reported (the HBM of each tile) - whatever the `ZE_FLAT_DEVICE_HIERARCHY`
 //  Otherwise, it will report 1 memory of 128GB virtualizing the 2 HBM with `ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE` - or 1 memory of 64GB if `ZE_FLAT_DEVICE_HIERARCHY=FLAT` that is the stack HBM
 static void
 XKRT_DRIVER_ENTRYPOINT(memory_device_info)(
@@ -1074,7 +1068,7 @@ XKRT_DRIVER_ENTRYPOINT(memory_device_info)(
 ) {
     device_ze_t * device = device_ze_get(device_driver_id);
 
-    # if XKRT_SUPPORT_ZES
+    # if XKRT_DRIVER_ZE_USE_ZES
 
     // TODO: how to get memory mapping to subdevice ? we currently cannot, so
     // hardcode 1 memory per device and assume sysman reports in subdevice
@@ -1123,7 +1117,7 @@ XKRT_DRIVER_ENTRYPOINT(memory_device_info)(
         info[i].capacity = device->ze.memory.properties[i].totalSize;
     }
 
-    # endif /* XKRT_SUPPORT_ZES */
+    # endif /* XKRT_DRIVER_ZE_USE_ZES */
 }
 
 static void *
@@ -1201,7 +1195,7 @@ XKRT_DRIVER_ENTRYPOINT(module_load)(
     return module;
 }
 
-# if XKRT_SUPPORT_ZES
+# if XKRT_DRIVER_ZE_USE_ZES
 
 void
 XKRT_DRIVER_ENTRYPOINT(power_start)(device_driver_id_t device_driver_id, power_t * pwr)
@@ -1243,7 +1237,7 @@ XKRT_DRIVER_ENTRYPOINT(power_stop)(device_driver_id_t device_driver_id, power_t 
     pwr->P  = J / s;
 }
 
-# endif /* XKRT_SUPPORT_ZES */
+# endif /* XKRT_DRIVER_ZE_USE_ZES */
 
 void
 XKRT_DRIVER_ENTRYPOINT(module_unload)(
@@ -1316,7 +1310,7 @@ XKRT_DRIVER_ENTRYPOINT(memory_host_unregister)(
 //////////////////////////
 // Routine registration //
 //////////////////////////
-driver_t *
+static driver_t *
 XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 {
     driver_ze_t * driver = (driver_ze_t *) calloc(1, sizeof(driver_ze_t));
@@ -1327,7 +1321,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(init);
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
 
     REGISTER(device_create);
@@ -1369,14 +1362,16 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(module_unload);
     REGISTER(module_get_fn);
 
-    # if XKRT_SUPPORT_ZES
+    # if XKRT_DRIVER_ZE_USE_ZES
     REGISTER(power_start);
     REGISTER(power_stop);
-    # endif /* XKRT_SUPPORT_ZES */
+    # endif /* XKRT_DRIVER_ZE_USE_ZES */
 
     # undef REGISTER
 
     return (driver_t *) driver;
 }
+
+XKRT_DRIVER_PLUGIN("ze", XKRT_DRIVER_ENTRYPOINT(create_driver));
 
 XKRT_NAMESPACE_END

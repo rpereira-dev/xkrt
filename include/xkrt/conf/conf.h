@@ -41,7 +41,7 @@
 
 # include <stdint.h>
 
-# include <xkrt/driver/driver-type.h>
+# include <xkrt/consts.h>
 # include <xkrt/driver/queue-type.h>
 # include <xkrt/logger/todo.h>
 # include <xkrt/namespace.h>
@@ -102,13 +102,21 @@ typedef struct  conf_device_t
 
 typedef struct  conf_driver_t
 {
+    char name[32];
     int nthreads_per_device;
-    int used;
 }               conf_driver_t;
 
 typedef struct  conf_drivers_t
 {
-    conf_driver_t list[XKRT_DRIVER_TYPE_MAX];
+    /* XKRT_DRIVERS: if n > 0, the drivers to use (the host, always) */
+    conf_driver_t list[XKRT_DRIVERS_MAX];
+    int n;
+
+    /* XKRT_DRIVERS_PATH: ':'-separated directories searched for driver plugins */
+    const char * path;
+
+    /* number of threads per device of the driver of that name, or 0 if it must not be used */
+    int nthreads_per_device(const char * name) const;
 
 }               conf_drivers_t;
 

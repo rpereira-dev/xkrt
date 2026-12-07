@@ -42,12 +42,13 @@
 # include <xkrt/driver/queue.h>
 
 # include <xkrt/support.h>
+# include <xkrt/driver/driver-ze-config.h>
 
 # include <level_zero/ze_api.h>
-# if XKRT_SUPPORT_ZE_SYCL_INTEROP
+# if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
 #  include <sycl/sycl.hpp>
-# endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
-# if XKRT_SUPPORT_ZES
+# endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
+# if XKRT_DRIVER_ZE_USE_ZES
 #  include <zes_api.h>
 # endif
 
@@ -96,15 +97,15 @@ typedef struct  device_ze_t
 
     } ze;
 
-    # if XKRT_SUPPORT_ZE_SYCL_INTEROP
+    # if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
     // sycl interop
     struct {
         sycl::device device;
         sycl::context context;
     } sycl;
-    # endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
+    # endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
 
-    # if XKRT_SUPPORT_ZES
+    # if XKRT_DRIVER_ZE_USE_ZES
     struct {
 
         // handles
@@ -130,7 +131,7 @@ typedef struct  device_ze_t
         } pwr;
     } zes;
 
-    # endif /* XKRT_SUPPORT_ZES */
+    # endif /* XKRT_DRIVER_ZE_USE_ZES */
 
 }               device_ze_t;
 
@@ -153,11 +154,11 @@ typedef struct  queue_ze_t
 
     } ze;
 
-    # if XKRT_SUPPORT_ZE_SYCL_INTEROP
+    # if XKRT_DRIVER_ZE_USE_SYCL_INTEROP
     struct {
         sycl::queue queue;
     } sycl;
-    # endif /* XKRT_SUPPORT_ZE_SYCL_INTEROP */
+    # endif /* XKRT_DRIVER_ZE_USE_SYCL_INTEROP */
 
 }               queue_ze_t;
 

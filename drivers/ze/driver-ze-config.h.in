@@ -1,0 +1,8 @@
+#ifndef __XKRT_DRIVER_ZE_CONFIG_H__
+# define __XKRT_DRIVER_ZE_CONFIG_H__
+
+/* Options the driver was built with (see CMakeLists.txt) */
+#cmakedefine01 XKRT_DRIVER_ZE_USE_ZES
+#cmakedefine01 XKRT_DRIVER_ZE_USE_SYCL_INTEROP
+
+#endif /* __XKRT_DRIVER_ZE_CONFIG_H__ */

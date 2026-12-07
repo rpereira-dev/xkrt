@@ -35,10 +35,11 @@
 ** knowledge of the CeCILL-C license and that you accept its terms.
 **/
 
-# include "../driver/tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
 # include <xkrt/utils/min-max.h>
 # include <xkrt/conf/conf.h>
 # include <xkrt/logger/logger.h>
+# include <xkrt/support.h>
 
 # include <assert.h>
 # include <ctype.h>
@@ -48,7 +49,7 @@
 # include <stdlib.h>
 # include <stdlib.h>
 # include <string.h>
-# include <string.h>
+# include <strings.h>
 
 XKRT_NAMESPACE_USE;
 
@@ -385,12 +386,8 @@ __parse_drivers(conf_t * conf, char const * value)
 {
     if (value)
     {
-        // disable all drivers
-        for (unsigned int i = 0 ; i < XKRT_DRIVER_TYPE_MAX ; ++i)
-        {
-            conf->drivers.list[i].nthreads_per_device   = 0;
-            conf->drivers.list[i].used                  = 0;
-        }
+        // only use the listed drivers
+        conf->drivers.n = 0;
 
         // parse driver list
         char * driver_list = strdup(value);             // make a modifiable copy
@@ -411,16 +408,23 @@ __parse_drivers(conf_t * conf, char const * value)
             if (nthreads > XKRT_MAX_THREADS_PER_DEVICE)
                 LOGGER_FATAL("Requested too many threads for driver `%s`. Reduce the number of thread, or increase `XKRT_MAX_THREADS_PER_DEVICE` and recompile", driver_name);
 
-            xkrt_driver_type_t driver_type = xkrt_driver_type_from_name(driver_name);
-            if (driver_type == XKRT_DRIVER_TYPE_MAX)
+            if (conf->drivers.n == XKRT_DRIVERS_MAX || strlen(driver_name) >= sizeof(conf->drivers.list[0].name))
                 LOGGER_FATAL("Invalid `XKRT_DRIVERS`");
-            conf->drivers.list[driver_type].nthreads_per_device = nthreads;
-            conf->drivers.list[driver_type].used                = nthreads > 0;
+            conf_driver_t * entry = conf->drivers.list + conf->drivers.n++;
+            strcpy(entry->name, driver_name);
+            entry->nthreads_per_device = nthreads;
 
             driver = strtok_r(NULL, ";", &driver_save);
         }
         free(driver_list);
     }
+}
+
+static void
+__parse_drivers_path(conf_t * conf, char const * value)
+{
+    if (value)
+        conf->drivers.path = value;
 }
 
 static void
@@ -508,7 +512,8 @@ static conf_parse_t CONF_PARSE[] = {
     {"D2D_PER_QUEUE",                    __parse_d2d_per_queue,             "Number of concurrent copies per D2D queue before throttling device-thread"},
     {"D2H_PER_QUEUE",                    __parse_d2h_per_queue,             "Number of concurrent copies per D2H queue before throttling device-thread"},
     {"DEFAULT_MATH",                     NULL,                              NULL},
-    {"DRIVERS",                          __parse_drivers,                   "Exemple: 'cuda,4;hip,2;host,3' - will enable drivers cuda, hip and host respectively with 4, 2, and 3 threads per device."},
+    {"DRIVERS",                          __parse_drivers,                   "Exemple: 'cuda,4;hip,2;host,3' - will enable drivers cuda, hip and host respectively with 4, 2, and 3 threads per device. The host driver is always enabled. Default: all drivers found, with 1 thread per device (4 for the host)."},
+    {"DRIVERS_PATH",                     __parse_drivers_path,              "':'-separated directories where to look for driver plugins, before `" XKRT_DRIVERS_DIR "` next to libxkrt.so."},
     {"H2D_PER_QUEUE",                    __parse_h2d_per_queue,             "Number of concurrent copies per H2D queue before throttling device-thread"},
     {"HELP",                             __parse_help,                      "Show this helper"},
     {"KERN_PER_QUEUE",                   __parse_kern_per_queue,            "Number of concurrent kernels per KERN queue before throttling device-thread"},
@@ -599,6 +604,19 @@ __parse_with_respect_to_prefix(conf_t * conf, const char * prefix)
     }
 }
 
+int
+conf_drivers_t::nthreads_per_device(const char * name) const
+{
+    for (int i = 0 ; i < this->n ; ++i)
+        if (strcasecmp(this->list[i].name, name) == 0)
+            return this->list[i].nthreads_per_device;
+
+    const bool host = (strcasecmp(name, XKRT_HOST_DRIVER_NAME) == 0);
+    if (this->n && !host)
+        return 0;
+    return host ? 4 : 1;
+}
+
 void
 conf_t::init(void)
 {
@@ -629,12 +647,8 @@ conf_t::init(void)
     // drivers conf //
     //////////////////
 
-    for (int i = 0 ; i < XKRT_DRIVER_TYPE_MAX ; ++i)
-    {
-        this->drivers.list[i].nthreads_per_device = 1;
-        this->drivers.list[i].used = 1;
-    }
-    this->drivers.list[XKRT_DRIVER_TYPE_HOST].nthreads_per_device = 4;
+    this->drivers.n    = 0;
+    this->drivers.path = NULL;
 
     //////////////////
     //  KERNEL CONF //

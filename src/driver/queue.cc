@@ -43,7 +43,7 @@
 # include <xkrt/driver/queue.h>
 # include <xkrt/logger/todo.h>
 
-# include "tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
 
 XKRT_NAMESPACE_BEGIN;
 

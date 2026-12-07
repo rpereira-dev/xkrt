@@ -1,6 +1,11 @@
 @PACKAGE_INIT@
 
+# before find_dependency, that may redefine PACKAGE_PREFIX_DIR
+set(XKRT_PREFIX "${PACKAGE_PREFIX_DIR}")
+set(XKRT_DRIVERS_INSTALL_DIR "lib/@XKRT_DRIVERS_DIR@")
+
 include(CMakeFindDependencyMacro)
 find_dependency(CGIR)
 
 include("${CMAKE_CURRENT_LIST_DIR}/XKRTTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/XKRTDriver.cmake")

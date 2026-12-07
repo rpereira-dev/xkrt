@@ -38,9 +38,9 @@
 
 // https://docs.nvidia.com/cu/cu-driver-api/
 
-# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_CU_ ## N
+# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_CU_ ## N
 
-# include "tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
 # include <xkrt/support.h>
 # include <xkrt/driver/device.hpp>
 # include <xkrt/driver/driver.h>
@@ -59,10 +59,10 @@
 # include <cuda.h>
 # include <cublas_v2.h>
 
-# if XKRT_SUPPORT_NVML
+# if XKRT_DRIVER_CU_USE_NVML
 #  include <nvml.h>
 #  include <xkrt/logger/logger-nvml.h>
-# endif /* XKRT_SUPPORT_NVML */
+# endif /* XKRT_DRIVER_CU_USE_NVML */
 
 # include <hwloc.h>
 # include <hwloc/cuda.h>
@@ -277,7 +277,7 @@ XKRT_DRIVER_ENTRYPOINT(init)(
 
     get_gpu_topo(ndevices, use_p2p);
 
-    # if XKRT_SUPPORT_NVML
+    # if XKRT_DRIVER_CU_USE_NVML
     NVML_SAFE_CALL(nvmlInit());
 
     // TODO : that shit may allow to control nvlink power use, could be interesting in the future
@@ -290,7 +290,7 @@ XKRT_DRIVER_ENTRYPOINT(init)(
     // NVML_GPU_NVLINK_BW_MODE_COUNT     = 0x5
     // TODO NVML_SAFE_CALL(nvmlSystemSetNvlinkBwMode(0x3));
 
-    # endif /* XKRT_SUPPORT_NVML */
+    # endif /* XKRT_DRIVER_CU_USE_NVML */
 
     return 0;
 }
@@ -298,15 +298,9 @@ XKRT_DRIVER_ENTRYPOINT(init)(
 static void
 XKRT_DRIVER_ENTRYPOINT(finalize)(void)
 {
-    # if XKRT_SUPPORT_NVML
+    # if XKRT_DRIVER_CU_USE_NVML
     NVML_SAFE_CALL(nvmlShutdown());
-    # endif /* XKRT_SUPPORT_NVML */
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "CUDA";
+    # endif /* XKRT_DRIVER_CU_USE_NVML */
 }
 
 static int
@@ -2237,7 +2231,7 @@ XKRT_DRIVER_ENTRYPOINT(module_get_fn)(
     return fn;
 }
 
-# if XKRT_SUPPORT_NVML
+# if XKRT_DRIVER_CU_USE_NVML
 void
 XKRT_DRIVER_ENTRYPOINT(power_start)(device_driver_id_t device_driver_id, power_t * pwr)
 {
@@ -2254,7 +2248,7 @@ XKRT_DRIVER_ENTRYPOINT(power_stop)(device_driver_id_t device_driver_id, power_t 
     LOGGER_FATAL("impl me");
 }
 
-# endif /* XKRT_SUPPORT_NVML */
+# endif /* XKRT_DRIVER_CU_USE_NVML */
 
 int
 XKRT_DRIVER_ENTRYPOINT(copy_h2d)(void * dst, void * src, const size_t size)
@@ -2377,7 +2371,7 @@ XKRT_DRIVER_ENTRYPOINT(memory_unified_prefetch_host)(
     return 0;
 }
 
-driver_t *
+static driver_t *
 XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 {
     driver_cu_t * driver = (driver_cu_t *) calloc(1, sizeof(driver_cu_t));
@@ -2388,7 +2382,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(init);
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
     REGISTER(command_queue_suggest);
 
@@ -2439,14 +2432,16 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(module_unload);
     REGISTER(module_get_fn);
 
-    # if XKRT_SUPPORT_NVML
+    # if XKRT_DRIVER_CU_USE_NVML
     REGISTER(power_start);
     REGISTER(power_stop);
-    # endif /* XKRT_SUPPORT_NVML */
+    # endif /* XKRT_DRIVER_CU_USE_NVML */
 
     # undef REGISTER
 
     return (driver_t *) driver;
 }
+
+XKRT_DRIVER_PLUGIN("cuda", XKRT_DRIVER_ENTRYPOINT(create_driver));
 
 XKRT_NAMESPACE_END

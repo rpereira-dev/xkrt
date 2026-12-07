@@ -68,6 +68,13 @@
 # define XKRT_UNSPECIFIED_DEVICE_UNIQUE_ID  CGIR_UNSPECIFIED_DEVICE_UNIQUE_ID
 xkstatic_assert(XKRT_HOST_DEVICE_UNIQUE_ID != XKRT_UNSPECIFIED_DEVICE_UNIQUE_ID);
 
+/* maximum number of drivers loaded at once */
+# define XKRT_DRIVERS_MAX (8)
+
+/* the host driver, built-in and always loaded first (its device is XKRT_HOST_DEVICE_UNIQUE_ID) */
+# define XKRT_HOST_DRIVER_INDEX ((xkrt_driver_index_t)0)
+# define XKRT_HOST_DRIVER_NAME  "host"
+
 /* maximum number of performance ranks between devices. */
 # define XKRT_DEVICES_PERF_RANK_MAX (4)
 
@@ -106,6 +113,12 @@ xkstatic_assert(XKRT_DEVICES_MAX <= (1UL << (sizeof(xkrt_device_unique_id_t)*8))
 
 typedef uint16_t xkrt_device_unique_id_bitfield_t;
 xkstatic_assert(XKRT_DEVICES_MAX <= sizeof(xkrt_device_unique_id_bitfield_t)*8);
+
+/* index of a loaded driver in [0, XKRT_DRIVERS_MAX[, in load order */
+typedef uint8_t xkrt_driver_index_t;
+
+typedef uint8_t xkrt_driver_index_bitfield_t;
+xkstatic_assert(XKRT_DRIVERS_MAX <= sizeof(xkrt_driver_index_bitfield_t)*8);
 
 typedef uint16_t xkrt_task_access_counter_t;
 xkstatic_assert(XKRT_TASK_MAX_ACCESSES < (1 << 8*sizeof(xkrt_task_access_counter_t)));

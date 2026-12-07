@@ -38,7 +38,7 @@
 
 /* See tuning.hpp. */
 
-# include "tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
 
 # include <xkrt/logger/logger.h>
 # include <xkrt/sync/spinlock.h>

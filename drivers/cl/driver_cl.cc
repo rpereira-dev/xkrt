@@ -36,7 +36,7 @@
 
 /* see https://oneapi-src.github.io/level-zero-spec/level-zero/latest/core/api.html */
 
-# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_CL_ ## N
+# define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_CL_ ## N
 
 # include <xkrt/runtime.h>
 # include <xkrt/conf/conf.h>
@@ -216,12 +216,6 @@ static void
 XKRT_DRIVER_ENTRYPOINT(finalize)(void)
 {
 
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "CL";
 }
 
 static unsigned int
@@ -791,7 +785,7 @@ XKRT_DRIVER_ENTRYPOINT(command_can_be_device_ordered)(
 //////////////////////////
 // Routine registration //
 //////////////////////////
-driver_t *
+static driver_t *
 XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 {
     driver_cl_t * driver = (driver_cl_t *) calloc(1, sizeof(driver_cl_t));
@@ -802,7 +796,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
     REGISTER(init);
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
 
     REGISTER(device_create);
@@ -834,5 +827,7 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 
     return (driver_t *) driver;
 }
+
+XKRT_DRIVER_PLUGIN("cl", XKRT_DRIVER_ENTRYPOINT(create_driver));
 
 XKRT_NAMESPACE_END

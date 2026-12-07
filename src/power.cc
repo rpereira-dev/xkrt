@@ -49,7 +49,7 @@ runtime_t::power_start(
     assert(power);
 
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_power_start)
         driver->f_power_start(device->driver_id, power);
 }
@@ -62,7 +62,7 @@ runtime_t::power_stop(
     assert(power);
 
     device_t * device = this->device_get(device_unique_id);
-    driver_t * driver = this->driver_get(device->driver_type);
+    driver_t * driver = this->driver_get(device->driver_index);
     if (driver->f_power_stop)
         driver->f_power_stop(device->driver_id, power);
     else

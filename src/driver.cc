@@ -39,17 +39,28 @@
 # include <xkrt/internals.h>
 # include <xkrt/runtime.h>
 # include <xkrt/logger/metric.h>
-# include "driver/tuning.hpp"
+# include <xkrt/driver/tuning.hpp>
+
+# include <strings.h>
 
 XKRT_NAMESPACE_USE;
 
 driver_t *
 runtime_t::driver_get(
-    const driver_type_t type
+    const driver_index_t index
 ) {
-    assert(type >= 0);
-    assert(type < XKRT_DRIVER_TYPE_MAX);
-    return this->drivers.list[type];
+    assert(index < this->drivers.n);
+    return this->drivers.list[index];
+}
+
+driver_t *
+runtime_t::driver_get_by_name(
+    const char * name
+) {
+    for (driver_index_t index = 0 ; index < this->drivers.n ; ++index)
+        if (strcasecmp(this->drivers.list[index]->get_name(), name) == 0)
+            return this->drivers.list[index];
+    return NULL;
 }
 
 device_t *
@@ -62,9 +73,9 @@ runtime_t::device_get(
 }
 
 device_unique_id_bitfield_t
-runtime_t::devices_get(const driver_type_t type)
+runtime_t::devices_get(const driver_index_t index)
 {
-    driver_t * driver = driver_get(type);
+    driver_t * driver = driver_get(index);
     assert(driver);
     return driver->devices.bitfield;
 }
@@ -166,7 +177,7 @@ command_prog_run_host_body(command_t * command)
  * pooled per (JIT function, task routine)), each launch running one of them *
  * timed with a steady clock. The same clock gives the command's duration    *
  * when it runs while a graph is recorded (COMMAND_FLAG_MEASURE, see         *
- * driver/tuning.hpp).                                                       *
+ * xkrt/driver/tuning.hpp).                                                  *
  *****************************************************************************/
 
 /* the JIT configuration a command starts with: launching the AOT candidate
@@ -332,7 +343,7 @@ runtime_t::command_submit(
             case (cgir::COMMAND_TYPE_COPY_D2D_2D):
             case (cgir::COMMAND_TYPE_PACK):
             {
-                driver_t * driver = this->driver_get(device->driver_type);
+                driver_t * driver = this->driver_get(device->driver_index);
                 assert(driver);
 
                 if (driver->f_command_execute == NULL)

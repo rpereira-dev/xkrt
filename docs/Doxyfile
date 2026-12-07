@@ -27,7 +27,6 @@ INPUT                  = README.md \
                          include/xkrt/memory/access/scope.h \
                          include/xkrt/memory/access/type.h \
                          include/xkrt/driver/driver.h \
-                         include/xkrt/driver/driver-type.h \
                          include/xkrt/distribution/distribution.h \
                          api/c/include/xkrt/xkrt.h
 

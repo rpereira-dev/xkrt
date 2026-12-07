@@ -61,7 +61,7 @@ main(void)
     assert(ptr);
     uintptr_t p = (uintptr_t) ptr;
 
-    team_t * team = runtime.team_get_any(1 << XKRT_DRIVER_TYPE_HOST);
+    team_t * team = runtime.team_get_any(1 << XKRT_HOST_DRIVER_INDEX);
     assert(team);
 
     runtime.memory_register(ptr, size);

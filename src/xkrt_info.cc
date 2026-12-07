@@ -47,6 +47,11 @@ main(void)
 
     runtime.init();
     printf("XKRT is installed correctly :-)\n");
+    for (driver_index_t i = 0 ; i < runtime.drivers.n ; ++i)
+    {
+        driver_t * driver = runtime.driver_get(i);
+        printf("  driver %u: %-8s %u device(s)\n", (unsigned) i, driver->get_name(), (unsigned) driver->devices.n);
+    }
     runtime.deinit();
 
     return 0;

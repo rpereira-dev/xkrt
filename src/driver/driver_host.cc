@@ -34,7 +34,7 @@
 ** knowledge of the CeCILL-C license and that you accept its terms.
 **/
 
-#define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_TYPE_HOST_##N
+#define XKRT_DRIVER_ENTRYPOINT(N) XKRT_DRIVER_HOST_##N
 
 #include <xkrt/conf/conf.h>
 #include <xkrt/driver/device.hpp>
@@ -134,12 +134,6 @@ XKRT_DRIVER_ENTRYPOINT(finalize)(void)
         hwloc_topology_destroy(g_topology);
         g_topology = nullptr;
     }
-}
-
-static const char *
-XKRT_DRIVER_ENTRYPOINT(get_name)(void)
-{
-    return "HOST";
 }
 
 static unsigned int
@@ -509,7 +503,7 @@ __command_graph_node_driver(
     device_t * device = runtime->device_get(node->device_unique_id);
     assert(device);
 
-    driver_t * driver = runtime->driver_get(device->driver_type);
+    driver_t * driver = runtime->driver_get(device->driver_index);
     assert(driver);
     assert(driver->f_command_can_be_device_ordered);
 
@@ -1242,7 +1236,6 @@ XKRT_DRIVER_ENTRYPOINT(create_driver)(void)
 
     REGISTER(finalize);
 
-    REGISTER(get_name);
     REGISTER(get_ndevices_max);
 
     REGISTER(init);

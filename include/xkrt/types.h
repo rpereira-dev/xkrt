@@ -47,7 +47,6 @@
 # include <xkrt/driver/power.h>
 # include <xkrt/driver/queue-command-list-counter.h>
 # include <xkrt/driver/queue-type.h>
-# include <xkrt/driver/driver-type.h>
 # include <xkrt/memory/allocator-type.h>
 # include <xkrt/memory/area.h>
 # include <xkrt/memory/size.h>
@@ -75,8 +74,8 @@ typedef xkrt_device_driver_id_t                 device_driver_id_t;
 typedef xkrt_device_unique_id_t                 device_unique_id_t;
 typedef xkrt_device_unique_id_bitfield_t        device_unique_id_bitfield_t;
 
-typedef xkrt_driver_type_t                      driver_type_t;
-typedef xkrt_driver_type_bitfield_t             driver_type_bitfield_t;
+typedef xkrt_driver_index_t                     driver_index_t;
+typedef xkrt_driver_index_bitfield_t            driver_index_bitfield_t;
 
 typedef xkrt_access_concurrency_t               access_concurrency_t;
 typedef xkrt_access_mode_t                      access_mode_t;
