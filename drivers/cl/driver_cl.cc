@@ -101,55 +101,6 @@ device_cl_get_from_addr(uintptr_t addr)
     return device_cl_get(device_driver_id);
 }
 
-// retrieve the buffer and the offset in it of the given pointer
-static inline device_cl_buffer_t *
-XKRT_DRIVER_ENTRYPOINT(buffer_from_addr)(
-    device_cl_t * device,
-    uintptr_t addr
-) {
-    // find which 'device_cl_buffer_t' holds the virtual address
-    for (int i = 0 ; i < device->memory.nbuffers ; ++i)
-    {
-        device_cl_buffer_t * buffer = device->memory.buffers + i;
-        if (buffer->addr <= addr && addr < buffer->addr + buffer->size)
-            return buffer;
-    }
-    LOGGER_FATAL("Passed an invalid address");
-}
-
-void
-driver_cl_get_buffer_and_offset_1D(
-    device_cl_t * device,
-    uintptr_t addr,
-    cl_mem * mem,
-    size_t * offset
-) {
-    device_cl_buffer_t * buffer = XKRT_DRIVER_ENTRYPOINT(buffer_from_addr)(device, addr);
-    *mem = buffer->cl.mem;
-    *offset = addr - buffer->addr;
-}
-
-void
-driver_cl_get_buffer_and_offset_2D(
-    device_cl_t * device,
-    uintptr_t addr,
-    size_t pitch,
-    cl_mem * mem,
-    size_t * offset
-) {
-    device_cl_buffer_t * buffer = XKRT_DRIVER_ENTRYPOINT(buffer_from_addr)(device, addr);
-    *mem = buffer->cl.mem;
-
-    // with 0 <= offset[0] < pitch - we have
-    //    addr                = buffer->addr + offset[0] + offset[1] * pitch;
-    // => addr - buffer->addr =                offset[0] + offset[1] * pitch;
-    // => offset[0] = (addr - buffer->addr) % pitch
-    // => offset[1] = (addr - buffer->addr) / pitch
-
-    offset[0] = (addr - buffer->addr) % pitch;
-    offset[1] = (addr - buffer->addr) / pitch;
-}
-
 static void cl_pfn_notify(
     const char * errinfo,
     const void * private_info,

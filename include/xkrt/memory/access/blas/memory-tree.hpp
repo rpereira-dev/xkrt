@@ -39,6 +39,7 @@
 
 # include <xkrt/support.h>
 # include <xkrt/internals.h>
+# include <xkrt/data-structures/small-vector.h>
 # include <xkrt/memory/access/common/lp-tree.hpp>
 
 //  TODO : the design of this is terrible with a cyclic ownership with
@@ -123,6 +124,8 @@ class KMemoryForward
 
     public:
 
+        KMemoryForward() = default;
+
         KMemoryForward(
             access_t * access,
             area_chunk_t * chunk,
@@ -137,15 +140,16 @@ class KMemoryForward
             device_view(device_view)
         {}
 
-        ~KMemoryForward() {}
-
 }; /* KMemoryForward */
+
+/* accesses and forwards awaiting on a fetch: usually a few at most */
+typedef small_vector_t<access_t *, 4> memory_awaiting_accesses_t;
+template <int K>
+using KMemoryAwaitingForwards = small_vector_t<KMemoryForward<K>, 2>;
 
 /* a view of memory allocation */
 template <int K>
 class KMemoryReplicaAllocationView {
-
-    using MemoryForward = KMemoryForward<K>;
 
     public:
 
@@ -159,10 +163,10 @@ class KMemoryReplicaAllocationView {
         struct {
 
             /* tasks awaiting on that view to be copied */
-            std::vector<access_t *> accesses;
+            memory_awaiting_accesses_t accesses;
 
             /* must forward this view to other views using D2D copy */
-            std::vector<MemoryForward> forwards;
+            KMemoryAwaitingForwards<K> forwards;
 
         } awaiting;
 
@@ -264,6 +268,9 @@ class KMemoryBlock {
         /* fetching devices (i.e. devices with at least one fetching allocation) */
         volatile device_unique_id_bitfield_t fetching;
 
+        /* accesses awaiting on the fetch to the host (devices have theirs per allocation view) */
+        memory_awaiting_accesses_t host_awaiting;
+
         # if XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION
         /* true/false whether the block is registered */
         bool registered;
@@ -275,7 +282,8 @@ class KMemoryBlock {
         KMemoryBlock() :
             replicas(),
             coherency(0),
-            fetching(0)
+            fetching(0),
+            host_awaiting()
             # if XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION
             , registered(false)
             # endif /* XKRT_MEMORY_REGISTER_OVERFLOW_PROTECTION */
@@ -318,7 +326,7 @@ class KMemoryBlock {
                     # pragma message(TODO "This memory is currently leaked when 'invalidate' is called")
                     MemoryReplicaAllocationView * allocation = new MemoryReplicaAllocationView(inheriting_allocation->chunk, begin_addr, inheriting_allocation->view.ld);
                     replica->allocations[i] = allocation;
-                    // allocation->awaiting must remain empty, tasks will be notified through the shrinked block
+                    // allocation->awaiting (and this->host_awaiting) must remain empty, tasks will be notified through the shrinked block
                 }
 
                 // dupplicate fetching / coherency infos
@@ -358,7 +366,6 @@ class KBLASMemoryTreeNodeSearch {
 
     using Rect = KHyperrect<K>;
     using MemoryBlock = KMemoryBlock<K>;
-    using MemoryForward = KMemoryForward<K>;
 
     public:
         class Partite {
@@ -369,7 +376,7 @@ class KBLASMemoryTreeNodeSearch {
                 MemoryBlock * block;
 
                 /* The hyperrect of this block (intersection of the access with the tree node) */
-                const Rect hyperrect;
+                Rect hyperrect;
 
                 /* dst device */
                 device_unique_id_t dst_device_unique_id;
@@ -397,6 +404,8 @@ class KBLASMemoryTreeNodeSearch {
 
             public:
 
+                Partite() = default;
+
                 Partite(MemoryBlock * b, const Rect & h) :
                     block(b),
                     hyperrect(h),
@@ -408,8 +417,6 @@ class KBLASMemoryTreeNodeSearch {
                     src_view(),
                     must_fetch(true)
                 {}
-
-                virtual ~Partite() {}
 
                 bool
                 operator<(const Partite & p) const
@@ -447,7 +454,7 @@ class KBLASMemoryTreeNodeSearch {
             public:
 
                 /* the partite of that partition */
-                std::vector<Partite> partites;
+                small_vector_t<Partite, 8> partites;
 
                 /* the dst chunk onto the device, where all partites should write disjointly */
                 area_chunk_t * chunk;
@@ -460,10 +467,10 @@ class KBLASMemoryTreeNodeSearch {
                 inline Partite &
                 get_leftmost_uppermost_block(void)
                 {
-                    const size_t nblocks = this->partites.size();
-                    size_t j = 0;
+                    const int nblocks = this->partites.size();
+                    int j = 0;
 
-                    for (size_t i = 1 ; i < nblocks ; ++i)
+                    for (int i = 1 ; i < nblocks ; ++i)
                     {
                         const Partite & bi = this->partites[i];
                         const Partite & bj = this->partites[j];
@@ -524,8 +531,8 @@ class KBLASMemoryTreeNodeSearch {
         ///////////////////////////////////////////
         area_chunk_t * chunk;
         struct {
-            std::vector<access_t *> accesses;
-            std::vector<MemoryForward> forwards;
+            memory_awaiting_accesses_t accesses;
+            KMemoryAwaitingForwards<K> forwards;
         } awaiting;
 
         ///////////////////////////////////
@@ -979,10 +986,6 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
             if (fetch->dst_chunk)
                 LOGGER_DEBUG("Fetch completed for allocation `%p`", (void *) fetch->dst_chunk->ptr);
 
-            // avoid early deletion if a 'reset' is called before returning from this
-            if (access)
-                fetch_callback_access(runtime, fetch, access);
-
             /* `fetch->dst_chunk` is the allocated memory chunk on which the data had been fetched. */
             assert(fetch->dst_chunk || fetch->dst_device_unique_id == XKRT_HOST_DEVICE_UNIQUE_ID);
 
@@ -995,12 +998,15 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
             }
             tree->unlock();
 
+            /* release tasks successors after updating the tree : a host task
+             * may run to completion within this call */
+            if (access)
+                fetch_callback_access(runtime, fetch, access);
+            for (access_t * & access_awaiting : search.awaiting.accesses)
+                fetch_callback_access(runtime, fetch, access_awaiting);
+
             if (fetch->dst_device_unique_id != XKRT_HOST_DEVICE_UNIQUE_ID)
             {
-                /* callback to release awaiting tasks */
-                for (access_t * & access_awaiting : search.awaiting.accesses)
-                    fetch_callback_access(runtime, fetch, access_awaiting);
-
                 /* callback to forward the data to other devices */
                 task_wait_counter_type_t nforwards = (task_wait_counter_type_t) search.awaiting.forwards.size();
                 if (nforwards)
@@ -1114,7 +1120,7 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
         }
 
         void
-        fetch_list_to_host_setup_partition(Partition & partition)
+        fetch_list_to_host_setup_partition(access_t * access, Partition & partition)
         {
             assert(this->is_locked());
             const device_unique_id_bitfield_t devbit = (device_unique_id_bitfield_t) (1 << XKRT_HOST_DEVICE_UNIQUE_ID);
@@ -1127,11 +1133,22 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
                 /* we can skip the copy if whether:
                  *  - the block is not coherent on any devices, then assume it is coherent on the host
                  *  - the host already has a coherent replica
-                 *  - the host is already fetching
                  */
-                if (block->coherency == 0 || (block->coherency & devbit) || (block->fetching & devbit))
+                if (block->coherency == 0 || (block->coherency & devbit))
                 {
                     partite.must_fetch = false;
+                    continue ;
+                }
+
+                /* the host is already fetching: wait for that fetch */
+                if (block->fetching & devbit)
+                {
+                    partite.must_fetch = false;
+                    if (access)
+                    {
+                        __task_fetching(1, access->task);
+                        block->host_awaiting.push_back(access);
+                    }
                     continue ;
                 }
                 block->fetching |= devbit;
@@ -1212,7 +1229,10 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
                 assert(search.partition.partites.size() >= 1);
 
                 /* step (5) if read access, find src/dst, and setup views to copy on step (7) */
-                this->fetch_list_to_host_setup_partition(search.partition);
+                this->fetch_list_to_host_setup_partition(access, search.partition);
+
+                /* step (6) if write access, make all other replicas incoherent */
+                this->fetch_access_set_coherent(XKRT_HOST_DEVICE_UNIQUE_ID, mode, search.partition);
             }
             this->unlock();
 
@@ -1250,8 +1270,9 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
                 const bool coherent_on_device            = block.coherency &  devbit;
                 const bool coherent_on_any_other_devices = block.coherency & ~devbit;
 
+                /* skip blocks being fetched to the host: this replica may be the source */
                 MemoryReplica & replica = block.replicas[device_unique_id];
-                if (replica.fetching)
+                if (replica.fetching || (block.fetching & (1 << XKRT_HOST_DEVICE_UNIQUE_ID)))
                     return ;
 
                 if (!coherent_on_any_device || coherent_on_any_other_devices)
@@ -1387,7 +1408,7 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
 
             memory_allocation_view_id_t j = 0;
             int nallocations = partition.partites[0].block->replicas[device_unique_id].nallocations;
-            size_t nblocks = partition.partites.size();
+            int nblocks = partition.partites.size();
 
             /* for each allocation of the block 0 */
             while (j < nallocations)
@@ -1395,7 +1416,7 @@ class KBLASMemoryTree : public LPTree<K, KBLASMemoryTreeNodeSearch<K>>, public L
                 MemoryReplicaAllocationView * rj = partition.partites[0].block->replicas[device_unique_id].allocations[j];
 
                 /* for each other blocks */
-                size_t i = 1;
+                int i = 1;
                 while (i < nblocks)
                 {
                     /* for each allocation of other blocks */
@@ -1441,7 +1462,9 @@ next_view:
 
             /* lookfor a continuous allocation already existing for that access block partitioning */
             area_chunk_t * chunk = this->fetch_access_find_allocation_continuous(device_unique_id, partition);
-            if (chunk == nullptr)
+
+            /* a prefetch has no access to size a new allocation: it only fills existing ones */
+            if (chunk == nullptr && access)
             {
                 /* no continuous allocation found, make a new one */
                 LOGGER_DEBUG("No continuous allocation found, reallocating and creating a new view");
@@ -1475,17 +1498,19 @@ next_view:
             access->device_view = r->view;
         }
 
+        /* 'access' is NULL for a prefetch */
         inline void
         fetch_access_setup_copies(
             access_t * access,
             device_unique_id_t device_unique_id,
+            access_mode_t mode,
             Partition & partition
         ) {
             assert(this->is_locked());
-            assert(access->task);
+            assert(access == NULL || access->task);
 
             // if read mode is set
-            if (access->mode & ACCESS_MODE_R)
+            if (mode & ACCESS_MODE_R)
             {
                 const device_unique_id_bitfield_t dst_devbit = (device_unique_id_bitfield_t) (1 << device_unique_id);
 
@@ -1515,7 +1540,7 @@ next_view:
                     /* increment task fetch counter */
                     LOGGER_DEBUG(
                         "task `%s` fetching by `%s` on `%p`",
-                        access->task->label,
+                        access ? access->task->label : "(prefetch)",
                         (dst_replica.fetching & dst_allocbit) ? "awaiting" : (partite.block->fetching) ? "forwarding" : "launching",
                         (void *) dst_allocation_view->view.addr
                     );
@@ -1527,8 +1552,11 @@ next_view:
                         LOGGER_DEBUG("Skipping fetch of a block already being fetched (concurrent read)");
 
                         /* register a task awaiting on the fetch completion */
-                        __task_fetching(1, access->task);
-                        dst_allocation_view->awaiting.accesses.push_back(access);
+                        if (access)
+                        {
+                            __task_fetching(1, access->task);
+                            dst_allocation_view->awaiting.accesses.push_back(access);
+                        }
 
                         continue ;
                     }
@@ -1581,6 +1609,10 @@ next_view:
                          * are not fetching now */
                         partite.must_fetch = false;
 
+                        /* a prefetch has no task to forward to */
+                        if (access == NULL)
+                            continue ;
+
                         /* one device is already fetching, add a D2D forward callback */
                         device_unique_id_t fetching_device_unique_id = this->runtime->router.get_source(device_unique_id, partite.block->fetching);
                         assert(0 <= fetching_device_unique_id && fetching_device_unique_id < XKRT_DEVICES_MAX);
@@ -1607,7 +1639,6 @@ next_view:
                     # endif /* USE_D2D_FORWARDING */
                     else
                     {
-                        assert(!partite.block->coherency);
                         # if USE_D2D_FORWARDING
                         assert(!partite.block->fetching);
                         # endif /* !USE_D2D_FORWARDING */
@@ -1639,20 +1670,18 @@ next_view:
 
         inline void
         fetch_access_set_coherent(
-            access_t * access,
             device_unique_id_t device_unique_id,
+            access_mode_t mode,
             Partition & partition
         ) {
             assert(this->is_locked());
 
             /* if access has a write mode, make all copies incoherent */
-            if (access->mode & ACCESS_MODE_W)
+            if (mode & ACCESS_MODE_W)
             {
                 const device_unique_id_bitfield_t devbit = (device_unique_id_bitfield_t) (1 << device_unique_id);
                 for (Partite & partite : partition.partites)
                 {
-                    const memory_allocation_view_id_bitfield_t allocbit = (memory_allocation_view_id_bitfield_t) (1 << partite.dst_allocation_view_id);
-
                     /* make all replicas incoherent */
                     # pragma message(TODO "Can coherency be managed in a lazier way ?")
                     for (device_unique_id_t device_unique_id = 0 ;
@@ -1666,8 +1695,8 @@ next_view:
 
                     /* There is no concurrent access anyway, so make memory coherent now
                      * (even though the kernel has not executed, and the data is not rigourously coherent yet) */
-                    MemoryReplica & replica = partite.block->replicas[device_unique_id];
-                    replica.coherency = allocbit;
+                    if (device_unique_id != XKRT_HOST_DEVICE_UNIQUE_ID) /* the host has no allocation views */
+                        partite.block->replicas[device_unique_id].coherency = (memory_allocation_view_id_bitfield_t) (1 << partite.dst_allocation_view_id);
                     partite.block->coherency = devbit;
                 }
             }
@@ -1791,16 +1820,24 @@ next_view:
                 /* step (3) find or allocate a contiguous memory view for that access on that device */
                 this->fetch_access_find_allocation(access, device_unique_id, search.partition);
 
+                /* a prefetch found no allocation to fill */
+                if (search.partition.chunk == nullptr)
+                {
+                    this->unlock();
+                    return NULL;
+                }
+
                 /* step (4) set the access view on the device (that will be used by the kernel) */
-                this->fetch_access_setup_replicas(access, device_unique_id, search);
+                if (access)
+                    this->fetch_access_setup_replicas(access, device_unique_id, search);
 
                 if (!only_allocates)
                 {
                     /* step (5) if read access, find src/dst, and setup views to copy on step (7) */
-                    this->fetch_access_setup_copies(access, device_unique_id, search.partition);
+                    this->fetch_access_setup_copies(access, device_unique_id, mode, search.partition);
 
                     /* step (6) if write access, make all other replicas incoherent */
-                    this->fetch_access_set_coherent(access, device_unique_id, search.partition);
+                    this->fetch_access_set_coherent(device_unique_id, mode, search.partition);
                 }
 
             } /* this->lock(); */
@@ -2130,19 +2167,11 @@ next_view:
                             if (allocation_view->chunk == search.chunk)
                             {
                                 /* move the awaiting tasks */
-                                search.awaiting.accesses.insert(
-                                    search.awaiting.accesses.end(),
-                                    allocation_view->awaiting.accesses.begin(),
-                                    allocation_view->awaiting.accesses.end()
-                                );
+                                search.awaiting.accesses.insert(allocation_view->awaiting.accesses);
                                 allocation_view->awaiting.accesses.clear();
 
                                 /* move awaiting forwards */
-                                search.awaiting.forwards.insert(
-                                    search.awaiting.forwards.end(),
-                                    allocation_view->awaiting.forwards.begin(),
-                                    allocation_view->awaiting.forwards.end()
-                                );
+                                search.awaiting.forwards.insert(allocation_view->awaiting.forwards);
                                 allocation_view->awaiting.forwards.clear();
 
                                 /* this replica just got fetched and is now coherent */
@@ -2160,6 +2189,12 @@ next_view:
                         }
                         // at least one allocation must match with the chunk on which we fetched
                         assert(replica.coherency);
+                    }
+                    else
+                    {
+                        /* move the awaiting tasks */
+                        search.awaiting.accesses.insert(node->block.host_awaiting);
+                        node->block.host_awaiting.clear();
                     }
 
                     /* set device bits */

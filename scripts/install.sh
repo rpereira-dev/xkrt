@@ -251,6 +251,7 @@ CONFIG_VARS=(
     INSTALL_XKRT   XKRT_BRANCH   XKRT_BUILD_TYPE   XKRT_CMAKE_OPTS
     XKRT_DRIVERS   XKRT_DRIVERS_CMAKE_OPTS
     INSTALL_XKBLAS XKBLAS_BRANCH XKBLAS_BUILD_TYPE XKBLAS_CMAKE_OPTS
+    XKBLAS_BACKENDS XKBLAS_BACKENDS_CMAKE_OPTS
     INSTALL_XKOMP  XKOMP_BRANCH  XKOMP_BUILD_TYPE  XKOMP_CMAKE_OPTS
 )
 
@@ -989,11 +990,15 @@ prompt_cmake_component CGIR cgir "https://github.com/JLESC-Tasking-Group/cgir" r
 step "xkrt  [cmake; depends on hwloc + cgir]"
 prompt_cmake_component XKRT xkrt "https://gitlab.inria.fr/xkaapi/dev-v2" release/latest Release
 
+# _subdirs DIR: the subdirectories of DIR, if it exists (e.g. before cloning)
+_subdirs() { [[ -d "$1" ]] && (cd "$1" && ls -d -- */ | tr -d / | xargs) || true; }
+
 # xkrt drivers: the plugins of xkrt/drivers/<name>, built against xkrt and installed with it
 XKRT_DRIVERS=""; XKRT_DRIVERS_CMAKE_OPTS=""
-if [[ "$INSTALL_XKRT" == "true" && -d "$REPO_DIR/xkrt/drivers" ]]; then
-    _avail=$(cd "$REPO_DIR/xkrt/drivers" && ls -d -- */ | tr -d / | xargs)
-    XKRT_DRIVERS=$(prompt_value "xkrt drivers to build, among '$_avail' (or Enter to skip)" "${_C_XKRT_DRIVERS:-}")
+if [[ "$INSTALL_XKRT" == "true" ]]; then
+    _avail=$(_subdirs "$REPO_DIR/xkrt/drivers")
+    XKRT_DRIVERS=$(prompt_value "xkrt drivers to build (xkrt/drivers/<name>${_avail:+: $_avail}), or 'none'" "${_C_XKRT_DRIVERS:-none}")
+    [[ "$XKRT_DRIVERS" == "none" ]] && XKRT_DRIVERS=""
     if [[ -n "$XKRT_DRIVERS" ]]; then
         XKRT_DRIVERS_CMAKE_OPTS=$(prompt_value "Extra cmake flags for the drivers (e.g. -DUSE_NVML=on), or Enter to skip" "${_C_XKRT_DRIVERS_CMAKE_OPTS:-}")
     fi
@@ -1005,6 +1010,17 @@ _tty "\n"
 _tty "  Tip: if you enable USE_CBLAS, also set USE_OPENBLAS, USE_MKL, or\n"
 _tty "  USE_CRAYBLAS via the 'extra cmake flags' prompt below.\n\n"
 prompt_cmake_component XKBLAS xkblas "https://gitlab.inria.fr/xkblas/dev" release/v2.0-latest Release
+
+# xkblas backends: the plugins of xkblas/backends/<driver>, built against xkblas and installed with it
+XKBLAS_BACKENDS=""; XKBLAS_BACKENDS_CMAKE_OPTS=""
+if [[ "$INSTALL_XKBLAS" == "true" ]]; then
+    _avail=$(_subdirs "$REPO_DIR/xkblas/backends")
+    XKBLAS_BACKENDS=$(prompt_value "xkblas backends to build, one per xkrt driver (xkblas/backends/<driver>${_avail:+: $_avail}), or 'none'" "${_C_XKBLAS_BACKENDS:-${XKRT_DRIVERS:-none}}")
+    [[ "$XKBLAS_BACKENDS" == "none" ]] && XKBLAS_BACKENDS=""
+    if [[ -n "$XKBLAS_BACKENDS" ]]; then
+        XKBLAS_BACKENDS_CMAKE_OPTS=$(prompt_value "Extra cmake flags for the backends, or Enter to skip" "${_C_XKBLAS_BACKENDS_CMAKE_OPTS:-}")
+    fi
+fi
 
 # ── xkomp ─────────────────────────────────────────────────────────────────────
 step "xkomp  [cmake; depends on xkrt; parallel to xkblas]"
@@ -1047,6 +1063,7 @@ _lib_row "cgir" "$INSTALL_CGIR" "$CGIR_BRANCH" "$CGIR_BUILD_TYPE"
 _lib_row "xkrt"   "$INSTALL_XKRT"   "$XKRT_BRANCH"   "$XKRT_BUILD_TYPE"
 [[ -n "$XKRT_DRIVERS" ]] && _tty "          drivers: %s\n" "$XKRT_DRIVERS"
 _lib_row "xkblas" "$INSTALL_XKBLAS" "$XKBLAS_BRANCH" "$XKBLAS_BUILD_TYPE"
+[[ -n "$XKBLAS_BACKENDS" ]] && _tty "          backends: %s\n" "$XKBLAS_BACKENDS"
 _lib_row "xkomp"  "$INSTALL_XKOMP"  "$XKOMP_BRANCH"  "$XKOMP_BUILD_TYPE"
 _tty "\n"
 
@@ -1220,6 +1237,8 @@ if [[ "$INSTALL_LLVM" == "true" ]]; then
     LLVM_MOD_DIR="$MODULES_DIR/llvm/$LLVM_REF"
     LLVM_MOD="$LLVM_MOD_DIR/$LLVM_BUILD_TYPE"
     mkdir -p "$LLVM_MOD_DIR"
+    # the runtimes (e.g. libomptarget) are in lib/<target triple>
+    _llvm_triple="$("$LLVM_INSTALL_DIR/bin/clang" -print-target-triple)"
     cat > "$LLVM_MOD" <<MODEOF
 #%Module1.0
 
@@ -1237,6 +1256,7 @@ prepend-path LIBRARY_PATH       "\$prefix/lib"
 prepend-path LIBRARY_PATH       "\$prefix/lib64"
 prepend-path LD_LIBRARY_PATH    "\$prefix/lib"
 prepend-path LD_LIBRARY_PATH    "\$prefix/lib64"
+prepend-path LD_LIBRARY_PATH    "\$prefix/lib/$_llvm_triple"
 prepend-path CMAKE_PREFIX_PATH  "\$prefix"
 prepend-path CMAKE_LIBRARY_PATH "\$prefix/lib"
 prepend-path CMAKE_INCLUDE_PATH "\$prefix/include"
@@ -1349,9 +1369,10 @@ if [[ "$INSTALL_XKRT" == "true" ]]; then
             "$REPO_DIR/xkrt"
         make install -j "$(nproc)"
         # drivers install in the xkrt prefix by default, where xkrt loads them from
-        for _d in $XKRT_DRIVERS; do
+        for _d in ${XKRT_DRIVERS:-}; do
+            [[ -d "$REPO_DIR/xkrt/drivers/$_d" ]] || fatal "xkrt has no driver '$_d' (see $REPO_DIR/xkrt/drivers)"
             # shellcheck disable=SC2086
-            cmake -S "$REPO_DIR/xkrt/drivers/$_d" -B "drivers/$_d" $XKRT_DRIVERS_CMAKE_OPTS \
+            cmake -S "$REPO_DIR/xkrt/drivers/$_d" -B "drivers/$_d" ${XKRT_DRIVERS_CMAKE_OPTS:-} \
                 -DCMAKE_BUILD_TYPE="$XKRT_BUILD_TYPE" \
                 -DXKRT_DIR="$XKRT_INSTALL_DIR/lib/cmake/XKRT"
             make -C "drivers/$_d" install -j "$(nproc)"
@@ -1378,6 +1399,15 @@ if [[ "$INSTALL_XKBLAS" == "true" ]]; then
             -DCMAKE_INSTALL_PREFIX="$XKBLAS_INSTALL_DIR" \
             "$REPO_DIR/xkblas"
         make install -j "$(nproc)"
+        # backends install in the xkblas prefix by default, where xkblas loads them from
+        for _b in ${XKBLAS_BACKENDS:-}; do
+            [[ -d "$REPO_DIR/xkblas/backends/$_b" ]] || fatal "xkblas has no backend '$_b' (see $REPO_DIR/xkblas/backends)"
+            # shellcheck disable=SC2086
+            cmake -S "$REPO_DIR/xkblas/backends/$_b" -B "backends/$_b" ${XKBLAS_BACKENDS_CMAKE_OPTS:-} \
+                -DCMAKE_BUILD_TYPE="$XKBLAS_BUILD_TYPE" \
+                -DXKBLAS_DIR="$XKBLAS_INSTALL_DIR/lib/cmake/XKBLAS"
+            make -C "backends/$_b" install -j "$(nproc)"
+        done
         _mark_installed "$XKBLAS_INSTALL_DIR/.xkrt-installed" "$XKBLAS_HASH"
     fi
 
@@ -1474,7 +1504,8 @@ if [[ "$INSTALL_LLVM" == "true" && "$LLVM_BUILD_OFFLOAD" == "true" ]]; then
         # Sanity-check that the host offload runtime (libomptarget.so) was produced;
         # without it, OpenMP target links fail with "unable to find library -lomptarget".
         _llvm_omptarget=""
-        for _d in "$LLVM_INSTALL_DIR/lib" "$LLVM_INSTALL_DIR/lib64"; do
+        # (in lib/<target triple> with LLVM_ENABLE_PER_TARGET_RUNTIME_DIR, the default on Linux)
+        for _d in "$LLVM_INSTALL_DIR/lib" "$LLVM_INSTALL_DIR/lib64" "$LLVM_INSTALL_DIR"/lib/*-linux-gnu; do
             for _f in "$_d"/libomptarget.so*; do
                 [[ -e "$_f" ]] && { _llvm_omptarget="$_f"; break 2; }
             done
@@ -1483,7 +1514,7 @@ if [[ "$INSTALL_LLVM" == "true" && "$LLVM_BUILD_OFFLOAD" == "true" ]]; then
             success "libomptarget (offload) installed → $_llvm_omptarget"
         else
             warn "offload build finished but no host libomptarget.so was found under"
-            warn "$LLVM_INSTALL_DIR/lib{,64} — OpenMP target links (-lomptarget) will fail."
+            warn "$LLVM_INSTALL_DIR/lib{,64,/*-linux-gnu} — OpenMP target links (-lomptarget) will fail."
             warn "Check the LLVM offload build output above."
         fi
         _mark_installed "$LLVM_INSTALL_DIR/.xkrt-offload-installed" "$LLVM_HASH"

@@ -38,6 +38,7 @@
 # define __DRIVER_CL_H__
 
 # include <xkrt/driver/queue.h>
+# include <xkrt/logger/logger.h>
 # include <CL/cl.h>
 
 XKRT_NAMESPACE_BEGIN
@@ -91,29 +92,56 @@ typedef struct  driver_cl_t
 }               driver_cl_t;
 
 /* cl works on 'cl_mem' buffers and do not support pointer arithmetic directly
- * on these, so this routine returns the buffer and the offset for the given
- * addr */
-void driver_cl_get_buffer_and_offset_1D(
+ * on these, so these routines return the buffer and the offset for the given
+ * addr. Inline, as the symbols of the driver plugin are not visible to its
+ * users (e.g. XKBlas) */
+static inline device_cl_buffer_t *
+driver_cl_buffer_from_addr(
+    device_cl_t * device,
+    uintptr_t addr
+) {
+    // find which 'device_cl_buffer_t' holds the virtual address
+    for (int i = 0 ; i < device->memory.nbuffers ; ++i)
+    {
+        device_cl_buffer_t * buffer = device->memory.buffers + i;
+        if (buffer->addr <= addr && addr < buffer->addr + buffer->size)
+            return buffer;
+    }
+    LOGGER_FATAL("Passed an invalid address");
+}
+
+static inline void
+driver_cl_get_buffer_and_offset_1D(
     device_cl_t * device,
     uintptr_t addr,
     cl_mem * mem,
     size_t * offset
-);
+) {
+    device_cl_buffer_t * buffer = driver_cl_buffer_from_addr(device, addr);
+    *mem = buffer->cl.mem;
+    *offset = addr - buffer->addr;
+}
 
-void driver_cl_get_buffer_and_offset_1D(
-    device_cl_t * device,
-    uintptr_t addr,
-    cl_mem * mem,
-    size_t * offset
-);
-
-void driver_cl_get_buffer_and_offset_2D(
+static inline void
+driver_cl_get_buffer_and_offset_2D(
     device_cl_t * device,
     uintptr_t addr,
     size_t pitch,
     cl_mem * mem,
     size_t * offset
-);
+) {
+    device_cl_buffer_t * buffer = driver_cl_buffer_from_addr(device, addr);
+    *mem = buffer->cl.mem;
+
+    // with 0 <= offset[0] < pitch - we have
+    //    addr                = buffer->addr + offset[0] + offset[1] * pitch;
+    // => addr - buffer->addr =                offset[0] + offset[1] * pitch;
+    // => offset[0] = (addr - buffer->addr) % pitch
+    // => offset[1] = (addr - buffer->addr) / pitch
+
+    offset[0] = (addr - buffer->addr) % pitch;
+    offset[1] = (addr - buffer->addr) / pitch;
+}
 
 XKRT_NAMESPACE_END
 
