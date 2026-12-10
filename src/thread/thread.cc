@@ -626,6 +626,10 @@ template <typename Done>
 static inline void
 task_wait_until(runtime_t * runtime, Done && done)
 {
+    // Romain: TODO
+    // In addition to this spinlock/polling/exponential backoff sleep nightmare, maybe we should explore "mwait" and "umwait" of x86.
+    // See https://lwn.net/Articles/790920/
+
     # define SPIN do { if (done()) return ; } while (0)
 
     /* exponential backoff sleep */
